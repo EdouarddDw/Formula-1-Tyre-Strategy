@@ -4,10 +4,12 @@ Register new models here; evaluate.py and predict.py look them up by name.
 """
 
 from src.models.baselines import PriorBaseline, TransitionBaseline
+from src.models.logreg import LogReg
 
 MODELS = {
     "prior": PriorBaseline,
     "transition": TransitionBaseline,
+    "logreg": LogReg,
 }
 
 

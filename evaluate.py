@@ -14,6 +14,7 @@ import pandas as pd
 
 from src.config import CLASSES, N_FOLDS, RESULTS_DIR, SEED, TARGET
 from src.data import load_train
+from src.features import build_features
 from src.metrics import (
     accuracy,
     clip_and_normalise,
@@ -50,7 +51,7 @@ def main():
     params = json.loads(args.params)
 
     fold_ll, fold_ref, oof_y, oof_p = [], [], [], []
-    for k, (tr_df, ev_df) in enumerate(get_folds(load_train(), args.folds, SEED, args.mode, args.n_cuts)):
+    for k, (tr_df, ev_df) in enumerate(get_folds(build_features(load_train()), args.folds, SEED, args.mode, args.n_cuts)):
         model = build(args.model, **params).fit(tr_df, tr_df[TARGET])
         p = clip_and_normalise(model.predict_proba(ev_df))
         y = ev_df[TARGET].to_numpy(dtype=object)
