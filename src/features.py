@@ -27,11 +27,11 @@ HARDNESS_MAP = {
     "C5": 5.0,
     "C6": 6.0,
     "HARD": 1.0,
-    "MEDIUM": 1.0,
-    "SOFT": 2.0,
-    "SUPERSOFT": 3.0,
-    "ULTRASOFT": 4.0,
-    "HYPERSOFT": 5.0,
+    "MEDIUM": 2.0,
+    "SOFT": 3.0,
+    "SUPERSOFT": 4.0,
+    "ULTRASOFT": 5.0,
+    "HYPERSOFT": 6.0,
 }
 
 # Prior post-pit compound mix used only for Laplace smoothing when few cars have pitted yet.
