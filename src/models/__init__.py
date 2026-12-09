@@ -5,11 +5,13 @@ Register new models here; evaluate.py and predict.py look them up by name.
 
 from src.models.baselines import PriorBaseline, TransitionBaseline
 from src.models.logreg import LogReg
+from src.models.xgboost_model import XGBoostModel
 
 MODELS = {
     "prior": PriorBaseline,
     "transition": TransitionBaseline,
     "logreg": LogReg,
+    "xgboost": XGBoostModel,
 }
 
 
