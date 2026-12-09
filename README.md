@@ -1,6 +1,4 @@
 # Formula-1-Tyre-Strategy
-
-TEST
 S403011 Machine Learning Project: Formula 1 Tyre Strategy
 ([Kaggle competition](https://www.kaggle.com/competitions/s-403011-ml-project-formula-1-tyre-strategy),
 deadline **22 December 2026, 23:59**).
