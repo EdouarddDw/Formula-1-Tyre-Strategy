@@ -230,3 +230,6 @@ eda_plots/
 
 # Run log is shared (overrides *.csv above)
 !results/results.csv
+
+# Stop tracking VS Code settings
+.vscode/
