@@ -12,6 +12,7 @@ import pandas as pd
 
 from src.config import CLASSES, DRIVER_KEYS, ID_COL, SUBMISSIONS_DIR, TARGET, make_id
 from src.data import load_data
+from src.features import build_features
 from src.metrics import clip_and_normalise
 from src.models import build
 from src.target import add_next_compound
@@ -45,6 +46,7 @@ def main():
     params = json.loads(args.params)
 
     train, test, sample = load_data()
+    train, test = build_features(train), build_features(test)  # before the last-lap selection
     train = add_next_compound(train, name=TARGET)
     train = train[train[TARGET].notna()].reset_index(drop=True)
     model = build(args.model, **params).fit(train, train[TARGET])
