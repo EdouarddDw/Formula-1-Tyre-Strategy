@@ -6,3 +6,4 @@ date,model,params,mode,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,git_
 2026-11-27T17:13:31,transition,"{""alpha"": 5}",laps,5,5,1.26606,0.12314,0.4969,90703c2+dirty
 2026-12-08T13:08:57,logreg,{},laps,5,5,1.02104,0.09361,0.6036,225089f
 2026-12-09T16:51:23,random_forest,{},laps,5,5,1.07798,0.13953,0.5793,670af27+dirty
+2026-12-10T13:53:16,logreg,{},laps,5,5,0.94367,0.06304,0.624,0a1aab9
