@@ -18,3 +18,5 @@ date,model,params,mode,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,git_
 2026-12-09T17:59:40,xgboost,"{""colsample_bytree"": 0.8, ""fit_on"": ""window"", ""learning_rate"": 0.03, ""max_depth"": 2, ""min_child_weight"": 40, ""n_estimators"": 500, ""reg_lambda"": 10, ""subsample"": 0.8}",laps,5,5,1.10462,0.19066,0.5874,94fe233+dirty
 2026-12-09T18:01:18,xgboost,"{""colsample_bytree"": 0.8, ""fit_on"": ""window"", ""learning_rate"": 0.03, ""max_depth"": 2, ""min_child_weight"": 10, ""n_estimators"": 500, ""reg_lambda"": 30, ""subsample"": 0.8}",laps,5,5,1.07053,0.15143,0.5789,94fe233+dirty
 2026-12-09T18:02:53,xgboost,"{""colsample_bytree"": 0.6, ""fit_on"": ""window"", ""learning_rate"": 0.03, ""max_depth"": 2, ""min_child_weight"": 10, ""n_estimators"": 500, ""reg_lambda"": 10, ""subsample"": 0.6}",laps,5,5,1.06552,0.14309,0.5759,94fe233+dirty
+2026-12-09T16:11:46,logreg,{},laps,5,5,1.01475,0.09502,0.6032,670af27
+2026-12-09T16:51:23,random_forest,{},laps,5,5,1.07798,0.13953,0.5793,670af27+dirty
