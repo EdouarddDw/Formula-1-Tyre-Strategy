@@ -5,6 +5,7 @@ description = "S403011 Machine Learning Project: Formula 1 Tyre Strategy"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "catboost>=1.2.10",
     "kagglehub>=1.0.3",
     "matplotlib>=3.11.2",
     "pandas>=3.0",
