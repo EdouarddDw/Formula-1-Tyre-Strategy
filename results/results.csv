@@ -10,3 +10,4 @@ date,model,params,mode,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,git_
 2026-12-10T13:53:41,random_forest,{},laps,5,5,1.04308,0.08421,0.5679,b134929
 2026-12-10T13:55:18,mlp,{},laps,5,5,0.96875,0.0865,0.6193,7873f76
 2026-12-10T13:56:21,res_catboost,{},laps,5,5,0.92893,0.07466,0.6382,6c57303
+2026-12-10T13:59:07,ensemble,{},laps,5,5,0.93742,0.06429,0.626,ff0a992
