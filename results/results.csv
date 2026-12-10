@@ -20,3 +20,8 @@ date,model,params,mode,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,git_
 2026-12-09T18:02:53,xgboost,"{""colsample_bytree"": 0.6, ""fit_on"": ""window"", ""learning_rate"": 0.03, ""max_depth"": 2, ""min_child_weight"": 10, ""n_estimators"": 500, ""reg_lambda"": 10, ""subsample"": 0.6}",laps,5,5,1.06552,0.14309,0.5759,94fe233+dirty
 2026-12-09T16:11:46,logreg,{},laps,5,5,1.01475,0.09502,0.6032,670af27
 2026-12-09T16:51:23,random_forest,{},laps,5,5,1.07798,0.13953,0.5793,670af27+dirty
+2026-12-10T13:53:16,logreg,{},laps,5,5,0.94367,0.06304,0.624,0a1aab9
+2026-12-10T13:53:41,random_forest,{},laps,5,5,1.04308,0.08421,0.5679,b134929
+2026-12-10T13:55:18,mlp,{},laps,5,5,0.96875,0.0865,0.6193,7873f76
+2026-12-10T13:56:21,res_catboost,{},laps,5,5,0.92893,0.07466,0.6382,6c57303
+2026-12-10T13:59:07,ensemble,{},laps,5,5,0.93742,0.06429,0.626,ff0a992

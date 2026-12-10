@@ -10,6 +10,8 @@ Each feature group is an independent function: laps DataFrame -> DataFrame of ne
 Self-check (strict zero-leakage test across all races): `uv run python -m src.features`
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -17,8 +19,8 @@ DRY = ["SOFT", "MEDIUM", "HARD"]
 WET = ["INTERMEDIATE", "WET"]
 
 # Pirelli compound hardness harmonised onto the 2019+ C1 (hardest) to C6 (softest) scale.
-# 2018 names align 1-to-1 with 2019+ allocations (e.g. Catalunya 2018 M/S/SS = C1/C2/C3;
-# Montreal 2018 SS/US/HS = C3/C4/C5).
+# 2018 named tyres map directly onto the same 1-6 hardness axis (HARD=1 through HYPERSOFT=6,
+# e.g. Catalunya 2018 M/S/SS = 2/3/4; Montreal 2018 SS/US/HS = 4/5/6).
 HARDNESS_MAP = {
     "C1": 1.0,
     "C2": 2.0,
@@ -40,6 +42,7 @@ _POST_PIT_SMOOTH = 2.0
 
 
 def _causal_car_sort(df: pd.DataFrame) -> pd.DataFrame:
+    """Sort laps stably per car in chronological lap order for causal cumulative ops."""
     return df.sort_values(["race_id", "driver_code", "lap_number"], kind="stable")
 
 
@@ -65,7 +68,8 @@ def pit_and_stint_state(df: pd.DataFrame) -> pd.DataFrame:
 
     Per src/target.py, an official stop on lap L itself is already visible and does not count
     as the target stop. On lap L the table still reports the outgoing stint and old tyre age,
-    so we expose pitted_this_lap and effective post-stop stint/tyre-life variables.
+    so we expose pitted_this_lap, effective post-stop stint/tyre-life variables, and free tyre
+    changes taken under a red flag (where stint advances without an official pit stop).
     """
     d = _causal_car_sort(df)
     car = [d["race_id"], d["driver_code"]]
@@ -73,9 +77,16 @@ def pit_and_stint_state(df: pd.DataFrame) -> pd.DataFrame:
     pitted_f = pitted.astype(float)
     sched = d["scheduled_laps"].astype(float)
     tyre_life = d["tyre_life_laps"].astype(float)
+
+    # If the car pitted on lap L, its next lap begins on fresh tyres (effective life = 0)
+    # and in stint + 1, even though the raw lap L row still displays the outgoing tyre.
     eff_tyre_life = np.where(pitted, 0.0, tyre_life)
     eff_stint = d["stint"].astype(float) + pitted_f
     stops_so_far = pitted.astype(int).groupby(car).cumsum().astype(float)
+
+    # Under a red flag, teams can change tyres on the grid without logging an official_stop;
+    # stint - 1 - stops_so_far counts those free red-flag tyre changes causally.
+    rf_tyre_change = (d["stint"].astype(float) - 1.0 - stops_so_far).clip(lower=0.0)
 
     out = pd.DataFrame(
         {
@@ -85,6 +96,7 @@ def pit_and_stint_state(df: pd.DataFrame) -> pd.DataFrame:
             "eff_tyre_life": eff_tyre_life,
             "eff_tyre_life_frac": eff_tyre_life / sched,
             "eff_stint_to_flag_frac": (eff_tyre_life + d["laps_remaining"].astype(float)) / sched,
+            "rf_tyre_change": rf_tyre_change,
         },
         index=d.index,
     )
@@ -116,11 +128,12 @@ def two_compound_rule(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def tyre_allocation_hardness(df: pd.DataFrame) -> pd.DataFrame:
-    """Harmonised C1-C6 tyre hardness and causal race dry-compound allocation.
+    """Harmonised C1-C6 tyre hardness, causal race allocation, and step-skip gaps.
 
     SOFT/MEDIUM/HARD are relative per race (e.g. C3 is SOFT at Bahrain and HARD at Monaco).
-    Knowing each race's absolute Pirelli C-allocation strongly predicts whether teams use SOFT
-    or run a one-stop on HARD.
+    Knowing each race's absolute Pirelli C-allocation — and whether Pirelli skipped a compound
+    step (e.g. C1/C3/C4 where hard-to-medium gap = 2) — strongly shifts HARD vs MEDIUM vs SOFT
+    preferences.
     """
     c_num = df["compound_hardness"].map(HARDNESS_MAP).astype(float)
     comp_offset = df["compound"].map({"HARD": 1.0, "MEDIUM": 0.0, "SOFT": -1.0})
@@ -128,23 +141,37 @@ def tyre_allocation_hardness(df: pd.DataFrame) -> pd.DataFrame:
 
     race_frames = []
     for _, race in df.dropna(subset=["race_time_s"]).groupby("race_id", sort=False):
+        # Order strictly by race_time_s so only tyres already visible on track are used.
         r = race.sort_values(["race_time_s", "lap_number", "driver_code"], kind="stable")
         idx = r.index
         r_mid = pd.Series(mid_c_lap.loc[idx].to_numpy()).expanding().median().to_numpy()
         r_c = c_num.loc[idx].to_numpy()
         r_comp = r["compound"].to_numpy()
 
+        # Forward-fill each dry compound's observed C-number; fall back to +/-1 around race_mid_c.
         obs_h = pd.Series(np.where(r_comp == "HARD", r_c, np.nan)).ffill().to_numpy()
         obs_m = pd.Series(np.where(r_comp == "MEDIUM", r_c, np.nan)).ffill().to_numpy()
         obs_s = pd.Series(np.where(r_comp == "SOFT", r_c, np.nan)).ffill().to_numpy()
+
+        r_hard = np.where(np.isnan(obs_h), r_mid - 1.0, obs_h)
+        r_med = np.where(np.isnan(obs_m), r_mid, obs_m)
+        r_soft = np.where(np.isnan(obs_s), r_mid + 1.0, obs_s)
+
+        # Gaps > 1 detect Pirelli step-skip allocations (present in both train and test seasons).
+        h_m_gap = np.clip(r_med - r_hard, 0.0, 3.0)
+        m_s_gap = np.clip(r_soft - r_med, 0.0, 3.0)
+        is_step_skip = ((h_m_gap > 1.2) | (m_s_gap > 1.2)).astype(float)
 
         race_frames.append(
             pd.DataFrame(
                 {
                     "race_mid_c": r_mid,
-                    "race_hard_c": np.where(np.isnan(obs_h), r_mid - 1.0, obs_h),
-                    "race_med_c": np.where(np.isnan(obs_m), r_mid, obs_m),
-                    "race_soft_c": np.where(np.isnan(obs_s), r_mid + 1.0, obs_s),
+                    "race_hard_c": r_hard,
+                    "race_med_c": r_med,
+                    "race_soft_c": r_soft,
+                    "race_hard_med_gap": h_m_gap,
+                    "race_med_soft_gap": m_s_gap,
+                    "is_step_skip": is_step_skip,
                 },
                 index=idx,
             )
@@ -156,20 +183,27 @@ def tyre_allocation_hardness(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def field_strategy_context(df: pd.DataFrame) -> pd.DataFrame:
-    """Causal race-wide rival, post-pit, same-start-compound, and teammate strategy signals.
+    """Causal race-wide rival, post-pit, same-start-compound pit timing, and teammate signals.
 
     Ordered strictly by race_time_s (not lap_number) so cut races match full races identically.
-    Separates cars that started on a compound from cars that pitted onto it, compares each car's
-    stops and tyre age against the active field, and tracks the teammate's pit choice.
+    Separates cars that started on a compound from cars that pitted onto it, measures when
+    same-start-compound rivals make their first stop (real-time tyre durability proxy), and
+    tracks the teammate's pit choice.
     """
     d = _causal_car_sort(df)
     car = [d["race_id"], d["driver_code"]]
     pitted = d["official_stop"].fillna(False).astype(bool)
+    sched = d["scheduled_laps"].astype(float)
+    lap = d["lap_number"].astype(float)
     stops_so_far = pitted.astype(int).groupby(car).cumsum().astype(float)
     eff_tyre_life = pd.Series(
         np.where(pitted, 0.0, d["tyre_life_laps"].astype(float)), index=d.index
     )
+    eff_tyre_life_frac = eff_tyre_life / sched
     start_comp = d["compound"].groupby(car).transform("first")
+
+    # Causal first-pit fraction per car: NaN until the car logs its first official pit stop.
+    first_pit_frac = lap.where(pitted).groupby(car).cummin() / sched
 
     race_frames = []
     for _, race in d.dropna(subset=["race_time_s"]).groupby("race_id", sort=False):
@@ -184,6 +218,7 @@ def field_strategy_context(df: pd.DataFrame) -> pd.DataFrame:
         st2_plus = (r["stint"] >= 2).to_numpy(float)
         r_stops = stops_so_far.loc[idx].to_numpy()
         r_etl = eff_tyre_life.loc[idx].to_numpy()
+        r_etl_frac = eff_tyre_life_frac.loc[idx].to_numpy()
 
         on_s = (r_comp == "SOFT").astype(float)
         on_m = (r_comp == "MEDIUM").astype(float)
@@ -194,6 +229,7 @@ def field_strategy_context(df: pd.DataFrame) -> pd.DataFrame:
         m_st2 = _field_matrix(cars, st2_plus, stale)
         m_stops = _field_matrix(cars, r_stops, stale)
         m_etl = _field_matrix(cars, r_etl, stale)
+        m_fpf = _field_matrix(cars, first_pit_frac.loc[idx].to_numpy(), stale)
         m_s = _field_matrix(cars, on_s, stale)
         m_m = _field_matrix(cars, on_m, stale)
         m_h = _field_matrix(cars, on_h, stale)
@@ -203,7 +239,7 @@ def field_strategy_context(df: pd.DataFrame) -> pd.DataFrame:
         m_ph = _field_matrix(cars, st2_plus * on_h, stale)
         m_pw = _field_matrix(cars, st2_plus * on_w, stale)
 
-        # Post-pit compound distribution across cars already on stint >= 2 (Laplace-smoothed)
+        # Post-pit compound distribution across cars already on stint >= 2 (Laplace-smoothed).
         n_st2 = m_st2.sum(axis=1).to_numpy()
         denom = n_st2 + _POST_PIT_SMOOTH
         fp_s = (m_ps.sum(axis=1).to_numpy() + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["SOFT"]) / denom
@@ -211,34 +247,52 @@ def field_strategy_context(df: pd.DataFrame) -> pd.DataFrame:
         fp_h = (m_ph.sum(axis=1).to_numpy() + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["HARD"]) / denom
         fp_w = (m_pw.sum(axis=1).to_numpy() + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["WET"]) / denom
 
-        # Same-start-compound rivals who have already pitted: what did they switch onto?
+        # Same-start-compound rivals: what fraction have pitted, their median first-pit lap,
+        # and which compound they switched onto.
         sc_arr = start_comp.loc[idx].to_numpy()
         car_sc = {}
         for cc, scv in zip(cars, sc_arr):
             if cc not in car_sc:
                 car_sc[cc] = scv
         col_sc = np.array([car_sc.get(c, "UNK") for c in m_st2.columns])
-        sp_s, sp_m, sp_h = fp_s.copy(), fp_m.copy(), fp_h.copy()
-        for sc_type in DRY:
-            cm = col_sc == sc_type
-            rm = sc_arr == sc_type
-            if cm.any() and rm.any():
-                sn = np.nansum(m_st2.iloc[:, cm].to_numpy(), axis=1)
-                sd = sn + _POST_PIT_SMOOTH
-                sp_s[rm] = (
-                    (np.nansum(m_ps.iloc[:, cm].to_numpy(), axis=1) + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["SOFT"])
-                    / sd
-                )[rm]
-                sp_m[rm] = (
-                    (np.nansum(m_pm.iloc[:, cm].to_numpy(), axis=1) + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["MEDIUM"])
-                    / sd
-                )[rm]
-                sp_h[rm] = (
-                    (np.nansum(m_ph.iloc[:, cm].to_numpy(), axis=1) + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["HARD"])
-                    / sd
-                )[rm]
 
-        # Teammate strategy state (other car(s) on the same constructor)
+        sp_s, sp_m, sp_h = fp_s.copy(), fp_m.copy(), fp_h.copy()
+        ss_stop = m_stopped.mean(axis=1).to_numpy().copy()
+        ss_pit_med = np.full(len(idx), np.nan)
+        with warnings.catch_warnings():
+            # Early laps have no pitted rivals yet, so nanmedian legitimately returns NaN.
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for sc_type in DRY:
+                cm = col_sc == sc_type
+                rm = sc_arr == sc_type
+                if cm.any() and rm.any():
+                    sn = np.nansum(m_st2.iloc[:, cm].to_numpy(), axis=1)
+                    sd = sn + _POST_PIT_SMOOTH
+                    sp_s[rm] = (
+                        (
+                            np.nansum(m_ps.iloc[:, cm].to_numpy(), axis=1)
+                            + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["SOFT"]
+                        )
+                        / sd
+                    )[rm]
+                    sp_m[rm] = (
+                        (
+                            np.nansum(m_pm.iloc[:, cm].to_numpy(), axis=1)
+                            + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["MEDIUM"]
+                        )
+                        / sd
+                    )[rm]
+                    sp_h[rm] = (
+                        (
+                            np.nansum(m_ph.iloc[:, cm].to_numpy(), axis=1)
+                            + _POST_PIT_SMOOTH * _POST_PIT_PRIOR["HARD"]
+                        )
+                        / sd
+                    )[rm]
+                    ss_stop[rm] = np.nanmean(m_stopped.iloc[:, cm].to_numpy(), axis=1)[rm]
+                    ss_pit_med[rm] = np.nanmedian(m_fpf.iloc[:, cm].to_numpy(), axis=1)[rm]
+
+        # Teammate strategy state (other car(s) on the same constructor).
         car_team = {}
         for cc, tv in zip(cars, teams):
             if cc not in car_team:
@@ -286,6 +340,9 @@ def field_strategy_context(df: pd.DataFrame) -> pd.DataFrame:
                     "same_post_soft": sp_s,
                     "same_post_medium": sp_m,
                     "same_post_hard": sp_h,
+                    "same_start_stopped_share": ss_stop,
+                    "same_start_median_pit_frac": ss_pit_med,
+                    "tyre_life_vs_same_start_pit": r_etl_frac - ss_pit_med,
                     "tm_stopped": tm_st,
                     "tm_post_soft": tm_s,
                     "tm_post_medium": tm_m,
@@ -299,10 +356,11 @@ def field_strategy_context(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def pace_and_degradation(df: pd.DataFrame) -> pd.DataFrame:
-    """Relative pace against the race's running fastest lap and stint tyre degradation.
+    """Relative pace against running and recent clean baselines, stint deg, and wet history.
 
-    Comparing fastest_lap_Lplus14_s to the race's running fastest clean lap distinguishes real
-    rain or safety-car slowdowns (+5-25% slower) from harmless light drizzle on dry tyres.
+    Comparing fastest_lap_Lplus14_s both to the race's running fastest clean lap and to the
+    rolling recent pace (last ~2 field laps) separates drying tracks from incoming heavy rain
+    or safety-car slowdowns. race_had_wet flags races that have already seen wet/inter tyres.
     """
     d = _causal_car_sort(df)
     pitted = d["official_stop"].fillna(False).astype(bool)
@@ -318,12 +376,37 @@ def pace_and_degradation(df: pd.DataFrame) -> pd.DataFrame:
     for _, race in d.dropna(subset=["race_time_s"]).groupby("race_id", sort=False):
         r = race.sort_values(["race_time_s", "lap_number", "driver_code"], kind="stable")
         idx = r.index
-        run_fast = pd.Series(clean_lt.loc[idx].to_numpy()).cummin().ffill().to_numpy()
-        l14_ratio = np.clip(r["fastest_lap_Lplus14_s"].to_numpy(dtype=float) / run_fast, 0.85, 1.35)
+        n_c = max(1, r["driver_code"].nunique())
+
+        clt = pd.Series(clean_lt.loc[idx].to_numpy())
+        run_fast = clt.cummin().ffill().to_numpy()
+
+        # Rolling 10th-percentile clean lap over ~2 field laps tracks current track grip
+        # (dry->wet slowdowns and wet->dry speedups show up immediately against this baseline).
+        rec_fast = (
+            clt.rolling(2 * n_c, min_periods=3)
+            .quantile(0.10)
+            .ffill()
+            .fillna(pd.Series(run_fast))
+            .to_numpy()
+        )
+        # l14_vs_rec compares future pace against *recent* pace rather than the all-race
+        # fastest lap, isolating sudden dry->wet slowdowns and wet->dry track drying.
+        l14_s = r["fastest_lap_Lplus14_s"].to_numpy(dtype=float)
+        l14_ratio = np.clip(l14_s / run_fast, 0.85, 1.35)
+        l14_vs_rec = np.clip(l14_s / rec_fast, 0.80, 1.35)
         car_ratio = np.clip(r["lap_time_s"].to_numpy(dtype=float) / run_fast, 0.95, 1.35)
+        # Cummax over race_time_s: turns 1.0 as soon as any car has run INTER or WET tyres.
+        race_had_wet = pd.Series(r["compound"].isin(WET).to_numpy(dtype=float)).cummax().to_numpy()
+
         race_frames.append(
             pd.DataFrame(
-                {"l14_pace_ratio": l14_ratio, "car_pace_ratio": car_ratio},
+                {
+                    "l14_pace_ratio": l14_ratio,
+                    "l14_vs_recent_pace": l14_vs_rec,
+                    "car_pace_ratio": car_ratio,
+                    "race_had_wet": race_had_wet,
+                },
                 index=idx,
             )
         )
@@ -333,6 +416,128 @@ def pace_and_degradation(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def neutralisation_oracle(df: pd.DataFrame) -> pd.DataFrame:
+    """Allowed *_Lplus14 SC/VSC/red-flag timing interactions and cumulative race neutralisations.
+
+    A Safety Car or VSC 14 laps ahead triggers very different strategies depending on how worn
+    the car's tyres will be and how much race remains (cheap early stop onto HARD vs late stop
+    onto SOFT). Cumulative SC/VSC laps and past red flags reflect chaotic races and tyre savings.
+    """
+    d = _causal_car_sort(df)
+    pitted = d["official_stop"].fillna(False).astype(bool)
+    sched = d["scheduled_laps"].astype(float)
+    rp = d["lap_number"].astype(float) / sched
+    eff_tl = np.where(pitted, 0.0, d["tyre_life_laps"].astype(float))
+    etl_frac = eff_tl / sched
+    stf = (eff_tl + d["laps_remaining"].astype(float)) / sched
+
+    # Nullable boolean columns -> fillna(False) before float cast (fillna(0.0) fails on pd.BooleanDtype).
+    # Combining SC, VSC, and RF into any_neutral_L14 captures any cheap pit-stop opportunity ahead.
+    sc14 = d["safety_car_Lplus14"].fillna(False).astype(float)
+    vsc14 = d["virtual_sc_Lplus14"].fillna(False).astype(float)
+    rf14 = d["red_flag_Lplus14"].fillna(False).astype(float)
+    any14 = np.maximum(np.maximum(sc14, vsc14), rf14)
+
+    race_frames = []
+    for _, race in d.dropna(subset=["race_time_s"]).groupby("race_id", sort=False):
+        # Strictly sort by race_time_s so cumulative race chaos never peeks past T_cut.
+        r = race.sort_values(["race_time_s", "lap_number", "driver_code"], kind="stable")
+        idx = r.index
+        n_c = max(1, r["driver_code"].nunique())
+        had_rf = r["red_flag"].fillna(False).astype(int).cummax().astype(float).to_numpy()
+        # Approximate neutralised race laps so far (SC counts 1.0, VSC counts 0.5 per car-lap / n_cars).
+        # More past SC laps mean cars saved tyres early and can stretch stints longer.
+        sc_cum = (
+            r["safety_car"].fillna(False).astype(float)
+            + 0.5 * r["virtual_sc"].fillna(False).astype(float)
+        ).cumsum().to_numpy() / float(n_c)
+        race_frames.append(
+            pd.DataFrame({"had_red_flag_race": had_rf, "sc_laps_so_far": sc_cum}, index=idx)
+        )
+
+    rf_df = pd.concat(race_frames).reindex(d.index)
+    out = pd.DataFrame(
+        {
+            "any_neutral_L14": any14,
+            # Multiply oracle flags by race_progress / tyre_life / stint_to_flag so linear models
+            # distinguish an early SC (switch to HARD) from a late SC (sprint on SOFT).
+            "sc14_x_progress": sc14 * rp,
+            "sc14_x_tyre_life": sc14 * etl_frac,
+            "sc14_x_stint_to_flag": sc14 * stf,
+            "vsc14_x_tyre_life": vsc14 * etl_frac,
+            "rf14_x_progress": rf14 * rp,
+            "sc_laps_so_far": rf_df["sc_laps_so_far"],
+            "had_red_flag_race": rf_df["had_red_flag_race"],
+        },
+        index=d.index,
+    )
+    return out.reindex(df.index)
+
+
+def free_pit_and_position_context(df: pd.DataFrame) -> pd.DataFrame:
+    """Pit-window gap behind the car and track-position context.
+
+    A large gap behind (> 15-22 s, or running last) creates a 'free' pit stop without losing
+    track position, strongly increasing late SOFT/MEDIUM stops for cars already past stint 1.
+    """
+    d = _causal_car_sort(df)
+    car = [d["race_id"], d["driver_code"]]
+    pitted = d["official_stop"].fillna(False).astype(bool)
+    eff_stint = d["stint"].astype(float) + pitted.astype(float)
+
+    # Recompute owes_second_dry locally so this feature function stays 100% self-contained.
+    used_dry = sum(d["compound"].eq(c).groupby(car).cummax().astype(float) for c in DRY)
+    used_wet = d["compound"].isin(WET).groupby(car).cummax()
+    owes = ((used_dry < 2) & ~used_wet & ~pitted).astype(float)
+
+    # Points-paying cars (top 10) protect track position more conservatively than backmarkers.
+    pos = d["position"].astype(float)
+    start_pos = pos.groupby(car).transform("first")
+
+    # gap_to_car_behind_s is NaN when no car is behind (running last -> guaranteed free stop).
+    # Clipping at 60 s and log-transforming avoids extreme outliers from lapped backmarkers.
+    gb = d["gap_to_car_behind_s"].astype(float)
+    is_last = gb.isna().astype(float)
+    gb_fill = gb.clip(0.0, 60.0).fillna(60.0)
+    # 15 s covers a VSC/short pit-lane window; 22 s covers a standard green-flag pit loss.
+    free_15 = (gb_fill > 15.0).astype(float)
+    free_22 = (gb_fill > 22.0).astype(float)
+
+    out = pd.DataFrame(
+        {
+            "in_points": (pos <= 10.0).astype(float),
+            "pos_gain_from_start": (start_pos - pos).clip(-15.0, 15.0),
+            "is_last_car": is_last,
+            "free_pit_15s": free_15,
+            "free_pit_22s": free_22,
+            "log_gap_behind": np.log1p(gb_fill),
+            # A free pit window matters most once the car is already on stint 2+ / no longer
+            # owes its mandatory second compound (late bonus stop onto SOFT for fresh pace/FL).
+            "free_pit_x_stint2plus": free_15 * (eff_stint >= 2.0).astype(float),
+            "free_pit_x_no_owe": free_15 * (1.0 - owes),
+        },
+        index=d.index,
+    )
+    return out.reindex(df.index)
+
+
+def circuit_geometry(df: pd.DataFrame) -> pd.DataFrame:
+    """Static physical circuit geometry ratios (generalises to unseen test circuits).
+
+    Corner density (turns per km) and track direction proxy lateral tyre load even on circuits
+    absent from the training set (e.g. sepang, nurburgring, madring).
+    """
+    # Included in smooth L2-regularised models (LogReg, MLP) but intentionally excluded from
+    # tree models in src/models/common.py (trees use exact geometry values as circuit ID proxies).
+    return pd.DataFrame(
+        {
+            "turns_per_km": df["turns"].astype(float) / df["circuit_length_km"].astype(float),
+            "is_clockwise": (df["direction"].astype(str).str.lower() == "clockwise").astype(float),
+        },
+        index=df.index,
+    )
+
+
 FEATURES = [
     race_progress,
     pit_and_stint_state,
@@ -340,6 +545,9 @@ FEATURES = [
     tyre_allocation_hardness,
     field_strategy_context,
     pace_and_degradation,
+    neutralisation_oracle,
+    free_pit_and_position_context,
+    circuit_geometry,
 ]
 
 

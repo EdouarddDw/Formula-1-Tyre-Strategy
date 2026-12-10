@@ -4,9 +4,12 @@ Register new models here; evaluate.py and predict.py look them up by name.
 """
 
 from src.models.baselines import PriorBaseline, TransitionBaseline
+from src.models.ensemble import BlendEnsemble
 from src.models.logreg import LogReg
+from src.models.mlp import BaggedMLP
 from src.models.xgboost_model import XGBoostModel
 from src.models.random_forest import RandomForest
+from src.models.res_catboost import ResidualCatBoost
 
 MODELS = {
     "prior": PriorBaseline,
@@ -14,6 +17,9 @@ MODELS = {
     "logreg": LogReg,
     "xgboost": XGBoostModel,
     "random_forest": RandomForest,
+    "mlp": BaggedMLP,
+    "res_catboost": ResidualCatBoost,
+    "ensemble": BlendEnsemble,
 }
 
 

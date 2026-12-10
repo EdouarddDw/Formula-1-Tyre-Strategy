@@ -228,6 +228,9 @@ eda_plots/
 #ds store
 .DS_Store
 
+# CatBoost training logs (if generated without allow_writing_files=False)
+catboost_info/
+
 # Run log is shared (overrides *.csv above)
 !results/results.csv
 
