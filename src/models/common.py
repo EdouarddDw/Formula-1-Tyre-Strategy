@@ -141,11 +141,18 @@ def select_training_window(
     if fit_on == "window":
         rp = df["race_progress"].astype(float)
         if out_lo is None or out_hi is None:
+            # Core window [0.30, 0.50]: exact match to the Kaggle cut range.
+            # Dividing by each car's lap count in the window makes every car-race sum to 1.0
+            # (eliminating the Monte Carlo noise of fit_on="cut" while preserving cut priors).
             mask = (rp >= CUT_FRAC_MIN) & (rp <= CUT_FRAC_MAX)
             win = df.loc[mask].reset_index(drop=True)
             counts = win.groupby(DRIVER_KEYS)["lap_number"].transform("count").to_numpy(dtype=float)
             w = 1.0 / counts
         else:
+            # Extended weighted window (default [0.15, 0.65], out_w=0.30):
+            # Laps inside [0.30, 0.50] get full relative weight 1.0; boundary laps in
+            # [out_lo, 0.30) and (0.50, out_hi] get weight out_w. Normalising by car_sum
+            # ensures every driver-race still totals 1.0 regardless of race length or retirements.
             mask = (rp >= out_lo) & (rp <= out_hi)
             win = df.loc[mask].reset_index(drop=True)
             rp_w = win["race_progress"].astype(float)
@@ -170,6 +177,7 @@ def select_training_window(
     else:
         raise ValueError(f"fit_on must be 'window', 'cut', or 'all', got {fit_on!r}")
 
+    # Convert string labels to integer indices in config.CLASSES order (NOT alphabetical!).
     y_idx = pd.Index(CLASSES).get_indexer(win[TARGET].astype(object).to_numpy())
     return win, y_idx, w
 
@@ -184,6 +192,8 @@ def align_proba(clf, X_t) -> np.ndarray:
     """Reorder an estimator's predict_proba output to match config.CLASSES column order."""
     p = clf.predict_proba(X_t)
     out = np.zeros((len(p), len(CLASSES)), dtype=float)
+    # Defensive mapping: handles both integer-encoded classes (0..4) and string labels,
+    # even if a rare class (e.g. WET_OR_INTER) were ever absent in a small inner fold.
     for j, cls in enumerate(clf.classes_):
         idx = int(cls) if isinstance(cls, (int, np.integer)) else CLASS_TO_IDX[str(cls)]
         out[:, idx] = p[:, j]
@@ -204,6 +214,8 @@ def fit_temp_bias(
     prior_smooth > 0 mixes in a small empirical-prior floor before taking logs so rare classes
     do not explode to log(1e-6) = -13.8 during temperature scaling.
     """
+    # Normalise sample weights to sum to 1 so the L2 bias penalty (reg_bias=0.01) has a
+    # consistent scale regardless of sample size.
     w = weights / weights.sum()
     prior = np.bincount(y_idx, weights=w, minlength=len(CLASSES)).astype(float)
     prior = np.clip(prior, 1e-4, 1.0)
@@ -211,14 +223,18 @@ def fit_temp_bias(
 
     p = np.asarray(oof_probs, dtype=float)
     if prior_smooth > 0.0:
+        # Smooth raw forest probabilities slightly toward empirical class priors before log().
         p = (1.0 - prior_smooth) * p + prior_smooth * prior[None, :]
     L = np.log(np.clip(p, eps, 1.0))
     rows = np.arange(len(y_idx))
 
     def objective(params: np.ndarray) -> float:
+        # Parameterise temp = exp(params[0]) so temperature stays strictly positive;
+        # temp > 1 softens overconfident predictions, temp < 1 sharpens underconfident ones.
         temp = np.exp(np.clip(params[0], -2.0, 2.0))
         bias = params[1:]
         lp = log_softmax(L / temp + bias, axis=1)
+        # Regularise class biases gently so rare WET_OR_INTER does not overfit inner folds.
         return float(-np.sum(w * lp[rows, y_idx]) + reg_bias * np.sum(bias**2))
 
     res = minimize(objective, np.zeros(1 + len(CLASSES)), method="BFGS")
@@ -261,13 +277,17 @@ def _add_regime_interactions(D: pd.DataFrame, X: pd.DataFrame, include_3way: boo
     st2p = (eff_stint >= 2.0).astype(float)
     st3p = (eff_stint >= 3.0).astype(float)
 
-    # Core stint-1 / stint-2+ / stint-3+ regime terms
+    # Stint-1 vs stint-2+ core regime slopes (single biggest FE jump in wave ablation: -0.015).
+    # Without these, linear models are forced to share one slope across cars that MUST pit
+    # (stint 1) and cars deciding whether to nurse tyres to the chequered flag (stint 2+).
     D["stint2_x_stint_to_flag"] = st2p * stf
     D["stint2_x_rem_frac"] = st2p * rem_frac
     D["stint1_x_tyre_life"] = st1 * etl_frac
     D["field_stopped_x_stint1"] = st1 * X["field_stopped_share"].astype(float).to_numpy()
     D["pit_urgency_stint1"] = st1 * X["same_start_stopped_share"].astype(float).to_numpy()
 
+    # On stint 1, high field_post_hard means "pit onto HARD next"; on stint 2+, the car has
+    # ALREADY pitted onto HARD, so high field_post_hard means "field is on a 1-stop -> NONE".
     D["st2_x_fp_hard"] = st2p * X["field_post_hard"].astype(float).to_numpy()
     D["st2_x_fp_med"] = st2p * X["field_post_medium"].astype(float).to_numpy()
     D["st2_x_fp_soft"] = st2p * X["field_post_soft"].astype(float).to_numpy()
@@ -275,14 +295,16 @@ def _add_regime_interactions(D: pd.DataFrame, X: pd.DataFrame, include_3way: boo
     D["st2_x_sp_med"] = st2p * X["same_post_medium"].astype(float).to_numpy()
     D["st2_x_sp_soft"] = st2p * X["same_post_soft"].astype(float).to_numpy()
 
+    # Stint 3+ cars are already in a 2-stop or multi-stop race (different remaining-stint math).
     D["is_stint3p"] = st3p
     D["st3_x_stf"] = st3p * stf
     D["st3_x_rem"] = st3p * rem_frac
     D["st3_x_etl"] = st3p * etl_frac
 
     if include_3way:
-        # 3-way (dry compound x stint 2+) slopes: e.g. a stint-2 HARD can reach the flag
-        # at stf=0.70 (NONE), whereas a stint-2 SOFT at stf=0.70 must pit again.
+        # 3-way (dry compound x stint 2+) slopes for smooth models only: e.g. a stint-2 HARD
+        # can reach the flag at stf=0.70 (NONE), whereas a stint-2 SOFT at stf=0.70 must pit.
+        # Excluded from tree models (include_3way=False) to keep tree splits parsimonious.
         comp = X["compound"].astype(str).to_numpy()
         midc = X["race_mid_c"].astype(float).to_numpy()
         fph = X["field_post_hard"].astype(float).to_numpy()
@@ -304,18 +326,20 @@ def build_smooth_design(
     D = X[SMOOTH_NUMERIC].astype(float).copy()
     _add_regime_interactions(D, X, include_3way=True)
 
-    # Dry-compound-specific linear slopes
+    # Dry-compound-specific linear slopes (e.g. tyre_life_vs_same_start_pit and used_* have
+    # completely different meanings depending on whether the car is currently on S, M, or H).
     for c in DRY:
         mask = (comp == c).to_numpy()
         for f in SMOOTH_SLOPES:
             D[f"{c}_x_{f}"] = mask * D[f].fillna(0.0).to_numpy()
 
-    # Pit-lap interactions distinguish early vs late current-lap stops
+    # Pit-lap interactions distinguish early vs late current-lap stops (remember official_stop
+    # on lap L does not count as the target stop, so lap L shifts the car onto fresh tyres).
     pitted = D["pitted_this_lap"].fillna(0.0).to_numpy()
     D["pitted_x_progress"] = pitted * D["race_progress"].fillna(0.0).to_numpy()
     D["pitted_x_stint1"] = pitted * (X["stint"] == 1).fillna(False).to_numpy(dtype=float)
 
-    # Discrete categorical indicators (subset controlled by cat_cols)
+    # Discrete categorical indicators (L2-shrunk smoothly in LogReg/MLP; subset via cat_cols).
     eff_stint_str = X["eff_stint"].clip(upper=3).fillna(-1).astype(int).astype(str)
     if "compound" in cat_cols:
         D["compound"] = comp.astype(str)
@@ -344,6 +368,8 @@ def build_tree_design(
     D = X[TREE_NUMERIC].astype(float).copy()
     _add_regime_interactions(D, X, include_3way=False)
 
+    # Pre-computed compound slopes help shallow trees (depth 2-4) capture diagonal boundaries
+    # like compound x eff_stint_to_flag_frac without wasting split depth.
     for c in DRY:
         mask = (comp == c).to_numpy()
         for f in TREE_SLOPES:
@@ -353,6 +379,8 @@ def build_tree_design(
     D["pitted_x_progress"] = pitted * D["race_progress"].fillna(0.0).to_numpy()
     D["pitted_x_stint1"] = pitted * (X["stint"] == 1).fillna(False).to_numpy(dtype=float)
 
+    # Only keep low-cardinality strategy cells (compound and compound|stint); dropping
+    # circuit_id, year_cat, and team cut tree CV log loss by ~0.025-0.030 by stopping memorisation.
     eff_stint_str = X["eff_stint"].clip(upper=3).fillna(-1).astype(int).astype(str)
     if "compound" in cat_cols:
         D["compound"] = comp.astype(str)
@@ -371,12 +399,16 @@ def build_smooth_preprocessor(
     cat_list = [c for c in cat_cols if c in columns]
     num_cols = [c for c in columns if c not in cat_list]
     spl_cols = [c for c in spline_cols if c in num_cols]
+    # Never add a missingness indicator flag: *_Lplus14 NaNs occur only in the last 14 laps
+    # of complete training races and would leak "end of race" if flagged.
     transformers = [
         ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), num_cols),
     ]
     if cat_list:
         transformers.append(("cat", OneHotEncoder(handle_unknown="ignore"), cat_list))
     if n_knots >= 2 and spl_cols:
+        # Quadratic B-splines (degree=2, 5 knots) capture nonlinear cliffs (e.g. stint-to-flag
+        # threshold for NONE vs 2-stop, or pit-window cliff at tyre_life_vs_same_start_pit = 0).
         transformers.append(
             (
                 "spl",
@@ -399,6 +431,8 @@ def build_tree_preprocessor(
     """One-hot encode low-cardinality strategy categories; optionally median-impute numerics."""
     cat_list = [c for c in cat_cols if c in columns]
     num_cols = [c for c in columns if c not in cat_list]
+    # CatBoost/XGBoost handle NaNs natively (impute_numeric=False preserves informative NaNs
+    # such as same_start_median_pit_frac before the first pit stop); sklearn RF requires imputation.
     num_step = SimpleImputer(strategy="median") if impute_numeric else "passthrough"
     transformers = [("num", num_step, num_cols)]
     if cat_list:

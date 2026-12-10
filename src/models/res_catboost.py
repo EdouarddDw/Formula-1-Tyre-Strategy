@@ -109,15 +109,23 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         y_idx = lr_backbone.oof_y_idx_
         w = lr_backbone.oof_weights_
 
-        # Stage-1 baseline logits come STRICTLY from inner-GroupKFold OOF predictions so Stage-2
-        # trees see realistic out-of-sample residuals rather than over-optimistic training errors.
+        # 1. Convert Stage-1 inner-OOF probabilities into CatBoost's raw logit baseline.
+        # Crucial anti-leakage rule: we NEVER pass in-sample LogReg predictions here (they would
+        # look artificially accurate on training races). Passing strictly inner-GroupKFold OOF
+        # probabilities forces Stage-2 trees to learn realistic out-of-sample residual errors.
+        # CatBoost's Pool(baseline=...) adds tree outputs directly in log-odds (logit) space
+        # before softmax: final_logits = log(base_p) + catboost_delta.
         base_p = apply_temp_bias(
             lr_backbone.oof_probs_, lr_backbone.temperature_, lr_backbone.class_bias_
         )
         base_margin = np.log(np.clip(base_p, 1e-6, 1.0))
 
-        # Optionally restrict Stage-2 residual fitting to the exact official [0.30, 0.50] window
-        # (recomputing per-car unit weights so every car in the core window counts equally).
+        # 2. Two-window strategy (res_core_only=True):
+        # Stage-1 LogReg saw the wide [0.15, 0.65] window (capturing rain transitions & smooth
+        # boundary splines), while Stage-2 residual trees train strictly on the official
+        # [0.30, 0.50] cut window. Training Stage-2 on [0.15, 0.65] caused trees to drift SOFT
+        # and NONE class priors away from the official cut window; restricting Stage-2 to the
+        # core window improved CV by ~0.005 while keeping WET_OR_INTER log loss around ~1.13.
         if self.res_core_only:
             c_mask = core_window_mask(win)
             win = win.loc[c_mask].reset_index(drop=True)
@@ -126,18 +134,26 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
             counts = win.groupby(DRIVER_KEYS)["lap_number"].transform("count").to_numpy(dtype=float)
             w = 1.0 / counts
 
-        # Rescale weights so mean weight = 1.0 (keeps l2_leaf_reg scale invariant to lap counts).
+        # Rescale weights so mean weight = 1.0 (keeps l2_leaf_reg=70 invariant to window size).
         w_scaled = w * (len(w) / w.sum())
         groups = win["race_id"].to_numpy()
+
+        # Use the anti-memorisation tree feature set (no circuit_id/team/year or static geometry)
+        # so residual trees only fire on generalisable physics (wet cliffs, compound/stint edges).
         D_tr = build_tree_design(win, cat_cols=TREE_CATEGORICAL)
 
-        # Train 5 race-bagged residual CatBoost models (each leaves 20% of training races out),
-        # averaging their predictions at inference time to cut race-level variance.
+        # 3. Train 5 race-bagged Stage-2 CatBoost models (each leaves 20% of training races out).
+        # Why symmetric (oblivious) CatBoost trees with strong l2_leaf_reg=70 instead of standard
+        # GBDTs? Every split at a given depth shares the same feature/threshold, which resists
+        # small-N race memorisation AND does not hard-block small WET_OR_INTER leaves (~55 cars)
+        # the way high min_child_weight / min_child_samples thresholds did in XGBoost/LightGBM.
+        # Higher l2_leaf_reg=70 (vs 40) proved better calibrated on unseen multi-seed and future splits.
         n_splits = min(self.cal_folds, pd.Series(groups).nunique())
         gkf = GroupKFold(n_splits=n_splits)
         self.res_models_ = []
 
         for k, (tr_i, _) in enumerate(gkf.split(D_tr, y_idx, groups=groups)):
+            # OHE low-cardinality compound/cell gives faster, lower-variance splits than online CTR.
             ct = build_tree_preprocessor(
                 list(D_tr.columns), cat_cols=TREE_CATEGORICAL, impute_numeric=False
             )
@@ -163,6 +179,7 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         return self
 
     def fit(self, X: pd.DataFrame, y):
+        # Standalone entry point: fit Stage-1 wide LogReg first, then Stage-2 residual trees.
         lr = LogReg(
             C=self.lr_C,
             out_lo=self.out_lo,
@@ -175,6 +192,8 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         return self.fit_with_backbone(lr)
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        # At inference time, Stage-1 full-fold LogReg provides the calibrated baseline logits,
+        # and each of the 5 race-bagged CatBoost models adds its nonlinear residual delta.
         base_p = self.lr_.predict_proba(X)
         base_margin = np.log(np.clip(base_p, 1e-6, 1.0))
         D = build_tree_design(X, cat_cols=TREE_CATEGORICAL)

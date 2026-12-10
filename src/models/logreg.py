@@ -102,15 +102,26 @@ class LogReg(ClassifierMixin, BaseEstimator):
         self.cat_cols = cat_cols
 
     def _fit_one(self, D: pd.DataFrame, y_idx: np.ndarray, weights: np.ndarray):
+        # Median-impute + standardise numerics, OHE categoricals, and expand key nonlinear
+        # curves with quadratic B-splines (n_knots=5 was the clean CV optimum; 6+ overfit).
         ct = build_smooth_preprocessor(
             list(D.columns), cat_cols=tuple(self.cat_cols), n_knots=self.n_knots
         )
+        # L2 penalty C=0.035 is scaled for unit-weighted cars (~1,450 total weight per fold),
+        # shrinking noisy high-cardinality circuit/team/year indicators smoothly toward zero.
         pipe = make_pipeline(ct, LogisticRegression(C=self.C, max_iter=3000))
         pipe.fit(D, y_idx, logisticregression__sample_weight=weights)
         return pipe
 
     def fit(self, X: pd.DataFrame, y):
         self.classes_ = np.array(CLASSES)
+
+        # 1. Select the extended weighted training window [0.15, 0.65] (out_w=0.30 outside
+        # [0.30, 0.50]). Why extend beyond [0.30, 0.50]?
+        #   a) 5% of Kaggle test cars are lapped at early cuts (race_progress < 0.293), so
+        #      boundary laps stop B-splines from extrapolating blindly at the edges.
+        #   b) Only 5 wet races occur strictly inside [0.30, 0.50]; widening to [0.15, 0.65]
+        #      exposes early/late rain transitions and cut WET_OR_INTER log loss from 2.20 to ~1.40.
         win, y_idx, weights = select_training_window(
             X,
             y,
@@ -120,6 +131,9 @@ class LogReg(ClassifierMixin, BaseEstimator):
             out_w=self.out_w,
             n_cuts=self.n_cuts,
         )
+
+        # 2. Construct the smooth design matrix (base + causal features + stint1/2/3 regimes +
+        # compound-specific slopes + one-hot categoricals).
         D = build_smooth_design(win, cat_cols=tuple(self.cat_cols))
         groups = win["race_id"].to_numpy()
 
@@ -129,6 +143,10 @@ class LogReg(ClassifierMixin, BaseEstimator):
         self.oof_y_idx_ = y_idx
         self.oof_weights_ = weights
 
+        # 3. Inner GroupKFold calibration on race_id (never splits a single race across inner
+        # train/val). Calibration parameters (temperature, class_bias) are fit STRICTLY on
+        # rows inside the official [0.30, 0.50] core window so the wider training window never
+        # shifts predicted class priors away from the Kaggle evaluation cut distribution.
         if self.calibrate:
             n_splits = min(self.cal_folds, pd.Series(groups).nunique())
             if n_splits >= 2:
@@ -139,8 +157,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
                     oof_p[va_i] = align_proba(fold_pipe, D.iloc[va_i])
                 self.oof_probs_ = oof_p
 
-                # Always calibrate strictly on the official [0.30, 0.50] core cut window so
-                # predicted class priors match the Kaggle evaluation distribution.
+                # Restrict calibration objective strictly to the official [0.30, 0.50] cut window.
                 c_mask = core_window_mask(win)
                 if not c_mask.any():
                     c_mask = np.ones(len(win), dtype=bool)
@@ -156,13 +173,14 @@ class LogReg(ClassifierMixin, BaseEstimator):
             self.temperature_ = 1.0
             self.class_bias_ = np.zeros(len(CLASSES), dtype=float)
 
-        # Fit the final full-fold pipeline on all training races in the window.
+        # 4. Refit the final linear+spline pipeline on 100% of the training races in the fold.
         self.pipe_ = self._fit_one(D, y_idx, weights)
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
         D = build_smooth_design(X, cat_cols=tuple(self.cat_cols))
         p = align_proba(self.pipe_, D)
+        # Apply inner-CV temperature + bias scaling to correct residual sharpness/prior drift.
         if self.calibrate:
             p = apply_temp_bias(p, self.temperature_, self.class_bias_)
         return p

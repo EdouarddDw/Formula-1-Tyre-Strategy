@@ -390,10 +390,13 @@ def pace_and_degradation(df: pd.DataFrame) -> pd.DataFrame:
             .fillna(pd.Series(run_fast))
             .to_numpy()
         )
+        # l14_vs_rec compares future pace against *recent* pace rather than the all-race
+        # fastest lap, isolating sudden dry->wet slowdowns and wet->dry track drying.
         l14_s = r["fastest_lap_Lplus14_s"].to_numpy(dtype=float)
         l14_ratio = np.clip(l14_s / run_fast, 0.85, 1.35)
         l14_vs_rec = np.clip(l14_s / rec_fast, 0.80, 1.35)
         car_ratio = np.clip(r["lap_time_s"].to_numpy(dtype=float) / run_fast, 0.95, 1.35)
+        # Cummax over race_time_s: turns 1.0 as soon as any car has run INTER or WET tyres.
         race_had_wet = pd.Series(r["compound"].isin(WET).to_numpy(dtype=float)).cummax().to_numpy()
 
         race_frames.append(
@@ -428,6 +431,8 @@ def neutralisation_oracle(df: pd.DataFrame) -> pd.DataFrame:
     etl_frac = eff_tl / sched
     stf = (eff_tl + d["laps_remaining"].astype(float)) / sched
 
+    # Nullable boolean columns -> fillna(False) before float cast (fillna(0.0) fails on pd.BooleanDtype).
+    # Combining SC, VSC, and RF into any_neutral_L14 captures any cheap pit-stop opportunity ahead.
     sc14 = d["safety_car_Lplus14"].fillna(False).astype(float)
     vsc14 = d["virtual_sc_Lplus14"].fillna(False).astype(float)
     rf14 = d["red_flag_Lplus14"].fillna(False).astype(float)
@@ -435,11 +440,13 @@ def neutralisation_oracle(df: pd.DataFrame) -> pd.DataFrame:
 
     race_frames = []
     for _, race in d.dropna(subset=["race_time_s"]).groupby("race_id", sort=False):
+        # Strictly sort by race_time_s so cumulative race chaos never peeks past T_cut.
         r = race.sort_values(["race_time_s", "lap_number", "driver_code"], kind="stable")
         idx = r.index
         n_c = max(1, r["driver_code"].nunique())
         had_rf = r["red_flag"].fillna(False).astype(int).cummax().astype(float).to_numpy()
         # Approximate neutralised race laps so far (SC counts 1.0, VSC counts 0.5 per car-lap / n_cars).
+        # More past SC laps mean cars saved tyres early and can stretch stints longer.
         sc_cum = (
             r["safety_car"].fillna(False).astype(float)
             + 0.5 * r["virtual_sc"].fillna(False).astype(float)
@@ -452,6 +459,8 @@ def neutralisation_oracle(df: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame(
         {
             "any_neutral_L14": any14,
+            # Multiply oracle flags by race_progress / tyre_life / stint_to_flag so linear models
+            # distinguish an early SC (switch to HARD) from a late SC (sprint on SOFT).
             "sc14_x_progress": sc14 * rp,
             "sc14_x_tyre_life": sc14 * etl_frac,
             "sc14_x_stint_to_flag": sc14 * stf,
@@ -481,12 +490,16 @@ def free_pit_and_position_context(df: pd.DataFrame) -> pd.DataFrame:
     used_wet = d["compound"].isin(WET).groupby(car).cummax()
     owes = ((used_dry < 2) & ~used_wet & ~pitted).astype(float)
 
+    # Points-paying cars (top 10) protect track position more conservatively than backmarkers.
     pos = d["position"].astype(float)
     start_pos = pos.groupby(car).transform("first")
 
+    # gap_to_car_behind_s is NaN when no car is behind (running last -> guaranteed free stop).
+    # Clipping at 60 s and log-transforming avoids extreme outliers from lapped backmarkers.
     gb = d["gap_to_car_behind_s"].astype(float)
     is_last = gb.isna().astype(float)
     gb_fill = gb.clip(0.0, 60.0).fillna(60.0)
+    # 15 s covers a VSC/short pit-lane window; 22 s covers a standard green-flag pit loss.
     free_15 = (gb_fill > 15.0).astype(float)
     free_22 = (gb_fill > 22.0).astype(float)
 
@@ -498,6 +511,8 @@ def free_pit_and_position_context(df: pd.DataFrame) -> pd.DataFrame:
             "free_pit_15s": free_15,
             "free_pit_22s": free_22,
             "log_gap_behind": np.log1p(gb_fill),
+            # A free pit window matters most once the car is already on stint 2+ / no longer
+            # owes its mandatory second compound (late bonus stop onto SOFT for fresh pace/FL).
             "free_pit_x_stint2plus": free_15 * (eff_stint >= 2.0).astype(float),
             "free_pit_x_no_owe": free_15 * (1.0 - owes),
         },
@@ -512,6 +527,8 @@ def circuit_geometry(df: pd.DataFrame) -> pd.DataFrame:
     Corner density (turns per km) and track direction proxy lateral tyre load even on circuits
     absent from the training set (e.g. sepang, nurburgring, madring).
     """
+    # Included in smooth L2-regularised models (LogReg, MLP) but intentionally excluded from
+    # tree models in src/models/common.py (trees use exact geometry values as circuit ID proxies).
     return pd.DataFrame(
         {
             "turns_per_km": df["turns"].astype(float) / df["circuit_length_km"].astype(float),

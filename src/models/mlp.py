@@ -93,6 +93,13 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         self.cat_cols = cat_cols
 
     def _fit_one(self, X_tr: np.ndarray, y_tr: np.ndarray, w_tr: np.ndarray, seed: int):
+        # Why full-batch L-BFGS instead of Adam + early_stopping=True?
+        # 1) sklearn's early_stopping=True uses a random row split, which leaks correlated laps
+        #    of the same car/race between train and validation.
+        # 2) sklearn divides the L2 term `0.5 * alpha * ||W||^2` by `sample_weight.sum()`. With
+        #    full-batch L-BFGS and true car-level weights (sum = n_cars), alpha=45 matches the
+        #    exact 1/C regularisation scale of LogisticRegression without minibatch distortion.
+        # 3) A single smooth hidden layer (48,) beat deeper 2-layer MLPs (0.968 vs 0.988) on ~76 races.
         mlp = MLPClassifier(
             hidden_layer_sizes=tuple(self.hidden_layer_sizes),
             activation=self.activation,
@@ -111,6 +118,10 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
 
     def fit(self, X: pd.DataFrame, y):
         self.classes_ = np.array(CLASSES)
+
+        # 1. Select the official [0.30, 0.50] cut window by default: this gave BaggedMLP its
+        # sharpest SOFT log loss (~1.54 vs ~1.58-1.60 for wide-window LogReg), maximising
+        # class-level complementarity inside BlendEnsemble.
         win, y_idx, weights = select_training_window(
             X, y, fit_on="window", out_lo=self.out_lo, out_hi=self.out_hi, out_w=self.out_w
         )
@@ -122,14 +133,17 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         oof_p = np.zeros((len(win), len(CLASSES)), dtype=float)
         self.bag_models_ = []
 
-        # Each inner fold trains n_seeds neural nets on 80% of races and evaluates strictly on
-        # the held-out 20% races -> zero-leakage OOF probabilities + free race-level bagging.
+        # 2. Race-grouped bagging + inner-OOF calibration in one pass:
+        # Each inner fold trains n_seeds random initialisations on 80% of races and predicts on
+        # the held-out 20% races. Keeping all (cal_folds * n_seeds = 10) models averages out both
+        # weight-init randomness and single-race variance at zero extra training cost.
         for k, (tr_i, va_i) in enumerate(gkf.split(D, y_idx, groups=groups)):
             ct = build_smooth_preprocessor(
                 list(D.columns), cat_cols=tuple(self.cat_cols), n_knots=self.n_knots
             )
             X_tr = ct.fit_transform(D.iloc[tr_i])
             X_va = ct.transform(D.iloc[va_i])
+            # Convert sparse one-hot blocks to dense float arrays once per fold for fast L-BFGS.
             if hasattr(X_tr, "toarray"):
                 X_tr = X_tr.toarray()
                 X_va = X_va.toarray()
@@ -141,6 +155,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
                 self.bag_models_.append((ct, mlp))
             oof_p[va_i] = np.mean(fold_preds, axis=0)
 
+        # 3. Fit post-hoc temperature + L2 class-bias strictly on the inner-OOF core window.
         if self.calibrate:
             c_mask = core_window_mask(win)
             if not c_mask.any():
@@ -166,6 +181,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
                     Xt = Xt.toarray()
                 cache[cid] = Xt
             preds.append(align_proba(mlp, cache[cid]))
+        # Average all 10 race-bagged neural nets in probability space, then apply OOF calibration.
         p = np.mean(preds, axis=0)
         if self.calibrate:
             p = apply_temp_bias(p, self.temperature_, self.class_bias_)
