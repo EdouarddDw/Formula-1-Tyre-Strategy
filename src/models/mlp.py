@@ -14,9 +14,12 @@ Key design choices for small-N (~76 training races/fold) tabular multiclass log 
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.model_selection import GroupKFold
 from sklearn.neural_network import MLPClassifier
 
@@ -99,7 +102,11 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
             random_state=seed,
         )
         # Keep true car-level weights (sum = n_cars) so L2 alpha matches LogisticRegression(C=1/alpha).
-        mlp.fit(X_tr, y_tr, sample_weight=w_tr)
+        # max_iter acts as intentional early-stopping regularisation for L-BFGS on ~76 races,
+        # so we silence sklearn's expected ConvergenceWarning locally to keep CLI output clean.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            mlp.fit(X_tr, y_tr, sample_weight=w_tr)
         return mlp
 
     def fit(self, X: pd.DataFrame, y):
