@@ -33,3 +33,4 @@ date,model,params,mode,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,git_
 2026-12-10T15:35:11,mlp,{},laps,5,5,0.96874,0.08653,0.6192,126917d+dirty
 2026-12-10T15:36:34,res_catboost,{},laps,5,5,0.92893,0.07466,0.6382,126917d+dirty
 2026-12-10T15:41:56,ensemble,{},laps,5,5,0.93742,0.06429,0.6259,126917d+dirty
+2026-12-14T01:06:13,res_catboost,{},laps,5,5,0.92711,0.07963,0.6426,546f5d3+dirty
