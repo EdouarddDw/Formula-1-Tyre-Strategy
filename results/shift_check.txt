@@ -1,0 +1,259 @@
+TEST rows: 1740 (sample_submission cars at their last visible lap)
+TRAIN-CUT rows: 8792 = 95 races x 5 cuts, all cars running at the cut; 8519 with a known target (the evaluate.py eval rows; NA = retired after the cut, like unscored test cars)
+
+==========================================================================================
+1. CIRCUITS
+==========================================================================================
+Test cars: 1740 in 92 races, 32 circuits; train: 30 circuits
+
+Test circuits never seen in training:
+             races  cars
+circuit_id              
+madring          1    20
+nurburgring      1    16
+sepang           1    21
+
+Share of test cars on unseen circuits: 57/1740 =   3.3%
+Train circuits absent from test: ['mugello']
+
+Races per circuit (train | test):
+circuit_id   silverstone  spielberg  bahrain  catalunya  hungaroring  monza  baku  monaco  spa-francorchamps  yas-marina  interlagos  marina-bay  austin  melbourne  mexico-city  montreal  suzuka  zandvoort  imola  shanghai  jeddah  lusail  miami  paul-ricard  sirius  las-vegas  hockenheimring  istanbul  portimao  madring  nurburgring  sepang  mugello
+train_races            5          5        5          5            5      5     4       4                  4           4           3           3       4          4            4         4       4          3      2         2       3       2      2            2       2          1               1         1         1        0            0       0        1
+test_races             5          5        4          4            4      4     4       4                  4           4           4           4       3          3            3         3       3          3      3         3       2       2      2            2       2          2               1         1         1        1            1       1        0
+
+Circuit CV (evaluate.py --cv circuit), logreg default params:
+  fold 0: log loss 1.2612  n= 1707  19 races  [istanbul, jeddah, miami, montreal, silverstone, suzuka]
+  fold 1: log loss 0.9135  n= 1596  18 races  [austin, hockenheimring, marina-bay, monaco, sirius, yas-marina]
+  fold 2: log loss 1.0303  n= 1949  22 races  [bahrain, baku, hungaroring, lusail, melbourne, shanghai]
+  fold 3: log loss 0.9474  n= 2110  23 races  [catalunya, monza, portimao, spa-francorchamps, spielberg, zandvoort]
+  fold 4: log loss 0.8382  n= 1157  13 races  [imola, interlagos, las-vegas, mexico-city, mugello, paul-ricard]
+  mean over folds 0.9981, pooled 1.0081
+
+Worst fold 0 (1.2612) per circuit (cars = eval rows / 5 cuts):
+             log_loss  rows  races  wet_share  cars
+circuit_id                                         
+istanbul        4.164   100      1       0.86  20.0
+silverstone     1.655   451      5      0.215  90.2
+montreal        1.043   358      4      0.092  71.6
+suzuka          0.806   360      4        0.0  72.0
+miami           0.750   181      2        0.0  36.2
+jeddah          0.742   257      3        0.0  51.4
+
+Worst fold 0 per true class:
+               rows  mean_log_loss  share_of_loss
+next_compound                                    
+SOFT            161          1.286          0.096
+MEDIUM          293          0.852          0.116
+HARD            541          0.580          0.146
+WET_OR_INTER    216          4.093          0.411
+NONE            496          1.004          0.231
+
+All circuit-CV folds per true class (reference):
+               rows  mean_log_loss
+next_compound                     
+SOFT           1380          1.631
+MEDIUM         2025          1.043
+HARD           2954          0.610
+WET_OR_INTER    248          3.696
+NONE           1912          0.787
+
+Worst 10 circuits over all circuit-CV folds:
+                log_loss  rows
+circuit_id                    
+istanbul           4.164   100
+hockenheimring     1.842    78
+silverstone        1.655   451
+mugello            1.380    65
+melbourne          1.360   327
+zandvoort          1.079   289
+monaco             1.068   350
+baku               1.061   345
+montreal           1.043   358
+shanghai           1.029   180
+
+==========================================================================================
+2. WET CONDITIONS
+==========================================================================================
+(TRAIN-CUT race shares are averaged over the 5 cuts per race)
+                                    TEST TRAIN-CUT
+rainfall (row)                      4.0%      4.7%
+rainfall_Lplus14 (row)              0.9%      4.3%
+compound INTER/WET (row)            4.0%      5.7%
+safety_car_Lplus14 (row)            4.4%      4.0%
+red_flag_Lplus14 (row)              0.1%      0.4%
+rainfall_Lplus14 missing            1.0%      0.0%
+RACES with rainfall by cut          8.7%     11.6%
+RACES with inter/wet tyre by cut   10.9%      9.3%
+RACES with any wet signal by cut   14.1%     14.7%
+
+Test races with any wet signal: 13 / 92; train races (any cut): 14 / 95
+
+TRAIN-CUT target shares (known-target rows, n=8519), by race wet flag at the cut:
+next_compound    SOFT  MEDIUM    HARD WET_OR_INTER    NONE
+any_wet                                                   
+dry race        16.4%   22.7%   37.5%         0.0%   23.4%
+wet race        15.2%   30.0%   18.2%        19.9%   16.7%
+all             16.2%   23.8%   34.7%         2.9%   22.4%
+
+by the car's current compound:
+next_compound    SOFT  MEDIUM    HARD WET_OR_INTER    NONE
+compound                                                  
+on INTER/WET    12.6%   48.1%    3.7%        33.1%    2.5%
+on dry          16.4%   22.3%   36.5%         1.1%   23.6%
+
+by rainfall_Lplus14:
+next_compound       SOFT  MEDIUM    HARD WET_OR_INTER    NONE
+rainfall_Lplus14                                             
+no rain L+14       16.3%   24.1%   35.8%         1.5%   22.3%
+rainfall_L+14      14.8%   15.3%    9.9%        35.1%   24.9%
+
+==========================================================================================
+3. GENERAL SHIFT
+==========================================================================================
+
+race_progress quantiles  (KS D = 0.085, p = 1.2e-09)
+            0.05   0.25   0.50   0.75   0.95
+TEST       0.293  0.333  0.385  0.431  0.472
+TRAIN-CUT  0.302  0.338  0.392  0.440  0.479
+
+lap_number quantiles  (KS D = 0.064, p = 1.5e-05)
+           0.05  0.25  0.50  0.75  0.95
+TEST       15.0  19.0  23.0  26.0  32.0
+TRAIN-CUT  16.0  20.0  23.0  27.0  33.0
+
+laps_remaining quantiles  (KS D = 0.044, p = 0.007)
+           0.05  0.25  0.50  0.75  0.95
+TEST       28.0  33.0  37.0  41.0  49.0
+TRAIN-CUT  28.0  32.0  36.0  42.0  48.0
+
+eff_tyre_life quantiles  (KS D = 0.025, p = 0.3)
+           0.05  0.25  0.50  0.75  0.95
+TEST        1.0   6.0  14.0  21.0  28.0
+TRAIN-CUT   1.0   6.0  13.0  20.0  29.0
+
+position quantiles  (KS D = 0.016, p = 0.85)
+           0.05  0.25  0.50  0.75  0.95
+TEST        1.0   5.0  10.0  15.0  19.0
+TRAIN-CUT   1.0   5.0  10.0  14.0  19.0
+
+year shares
+year         2018    2019    2020    2021    2022    2023    2024    2025    2026
+TEST        11.8%   11.2%    8.5%   11.1%   11.4%   13.2%   13.0%   11.9%    7.9%
+TRAIN-CUT    9.8%   11.9%    8.0%   11.4%   11.8%   10.4%   12.6%   12.8%   11.3%
+
+stint shares
+stint           1       2       3       4       5       6
+TEST        36.3%   53.9%    7.5%    2.2%    0.1%    0.1%
+TRAIN-CUT   32.3%   56.5%    8.1%    2.8%    0.3%    0.0%
+
+compound shares
+compound     HARD INTERMEDIATE  MEDIUM    SOFT     WET
+TEST        44.0%         3.9%   39.2%   12.8%    0.2%
+TRAIN-CUT   47.8%         5.7%   37.9%    8.6%    0.0%
+
+==========================================================================================
+4. ADVERSARIAL VALIDATION (TRAIN-CUT = 0, TEST = 1)
+==========================================================================================
+rows: TRAIN-CUT 8792 (weight 1/5), TEST 1740; GroupKFold(5) on race_id; identifiers excluded: ['race_id', 'driver_code', 'lap_id', 'year', 'round', 'date', 'circuit_id', 'team', 'year_cat', 'circuit']
+
+[smooth design, logistic] AUC = 0.449   (161 columns) top 15 by standardised coefficient (+ = more test-like):
+num__SOFT_x_race_progress           0.715
+num__field_stopped_share           -0.696
+num__HARD_x_race_progress          -0.585
+num__turns_per_km                   0.531
+cat__cell_INTERMEDIATE|3            0.523
+num__MEDIUM_x_field_post_medium     0.492
+num__field_wet_share               -0.492
+num__st2_x_sp_hard                 -0.486
+num__rainfall_Lplus14              -0.484
+num__field_hard_share               0.481
+num__M_st2_x_rem                   -0.471
+num__race_had_wet                   0.467
+cat__cell_INTERMEDIATE|2           -0.466
+num__M_st2_x_etl                    0.460
+spl__field_stopped_x_stint1_sp_0   -0.454
+
+[smooth design, xgb] AUC = 0.451   (161 columns) top 15 by gain:
+num__st2_x_sp_med                  46.189
+num__MEDIUM_x_field_post_medium    45.517
+num__race_med_c                    40.224
+num__sc_laps_so_far                32.590
+num__race_hard_c                   30.645
+num__HARD_x_race_progress          28.660
+num__st2_x_fp_soft                 28.375
+num__race_soft_c                   27.879
+num__laps_remaining                27.696
+num__field_post_hard               27.678
+num__field_post_soft               27.664
+num__same_post_soft                27.637
+num__same_post_medium              27.295
+num__turns_per_km                  27.170
+num__vsc14_x_tyre_life             26.792
+
+[tree design, logistic] AUC = 0.443   (130 columns) top 15 by standardised coefficient (+ = more test-like):
+num__HARD_x_race_progress         -0.769
+num__field_stopped_share          -0.688
+num__SOFT_x_race_progress          0.645
+cat__cell_INTERMEDIATE|3           0.591
+num__st2_x_sp_hard                -0.549
+num__st2_x_fp_hard                -0.481
+num__field_wet_share              -0.462
+num__race_mid_c                    0.458
+num__rainfall_Lplus14             -0.452
+num__field_hard_share              0.426
+num__MEDIUM_x_field_post_medium    0.424
+num__stint2_x_stint_to_flag        0.420
+num__eff_stint                    -0.390
+cat__cell_SOFT|3                  -0.388
+num__same_post_medium             -0.374
+
+[tree design, xgb] AUC = 0.460   (130 columns) top 15 by gain:
+num__MEDIUM_x_field_post_soft    39.953
+num__sc_laps_so_far              30.930
+num__same_post_soft              28.095
+num__stint1_x_tyre_life          26.756
+num__race_hard_c                 26.630
+num__race_mid_c                  25.948
+num__same_post_medium            25.037
+num__laps_remaining              24.750
+num__field_soft_share            24.564
+num__air_temp_c                  24.405
+num__field_post_wet              24.240
+num__same_post_hard              23.614
+num__race_progress               23.244
+num__field_post_medium           22.959
+num__st2_x_sp_soft               22.656
+
+Univariate shift, top 15 numeric tree-design features by KS statistic:
+                       KS_D  mean_TEST  mean_TRAIN-CUT
+field_post_wet        0.128      0.044           0.045
+race_hard_c           0.126      2.153           2.227
+field_mean_stops      0.122      0.796           0.848
+field_soft_share      0.121      0.132           0.090
+field_stopped_share   0.120      0.658           0.694
+st2_x_fp_hard         0.119      0.363           0.426
+race_mid_c            0.114      3.187           3.238
+race_med_c            0.114      3.187           3.247
+air_temp_c            0.112     24.092          23.606
+st2_x_sp_hard         0.109      0.358           0.419
+HARD_x_race_progress  0.106      0.165           0.191
+race_soft_c           0.101      4.211           4.258
+sc_laps_so_far        0.099      1.538           1.944
+field_post_hard       0.098      0.569           0.603
+field_post_medium     0.095      0.297           0.267
+
+==========================================================================================
+5. SUMMARY
+==========================================================================================
+AUC smooth design, logistic: 0.449
+AUC smooth design, xgb     : 0.451
+AUC tree   design, logistic: 0.443
+AUC tree   design, xgb     : 0.460
+
+5 most shifted features (KS on tree-design numerics): field_post_wet (D=0.13), race_hard_c (D=0.13), field_mean_stops (D=0.12), field_soft_share (D=0.12), field_stopped_share (D=0.12)
+Top 5 adversarial XGB gain (tree design): ['num__MEDIUM_x_field_post_soft', 'num__sc_laps_so_far', 'num__same_post_soft', 'num__stint1_x_tyre_life', 'num__race_hard_c']
+
+Wetter test? races with a wet signal by the cut: TEST  14.1% vs TRAIN-CUT  14.7%; rows on INTER/WET: TEST   4.0% vs   5.7%; rainfall_Lplus14:   0.9% vs   4.3%
+
+Unseen circuits:   3.3% of test cars. logreg pooled circuit-CV log loss 1.0081 (all circuits unseen) vs race-CV 0.9437 (results.csv), penalty ~+0.064 per unseen-circuit row.
+Plausible contribution to the Kaggle gap ~ share x penalty = +0.002 (vs an observed gap of ~+0.2 for the current models, ~+0.16 for logreg).
