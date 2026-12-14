@@ -1,10 +1,10 @@
-"""Two-window residual-boosted CatBoost on top of inner-OOF LogReg logits.
+"""Two-window residual-boosted CatBoost on race-cross-fitted LogReg logits.
 
 Why residual boosting instead of standalone trees?
 - Standalone GBDTs struggle (~1.02 log loss) on ~76 training races because axis-aligned splits
   approximate smooth physics (race progress, tyre life, stint-to-flag) coarsely and easily
   memorise individual race fingerprints.
-- Starting CatBoost's symmetric (oblivious) trees from strictly inner-OOF LogReg logits lets
+- Starting CatBoost's symmetric (oblivious) trees from race-cross-fitted LogReg logits lets
   LogReg handle the smooth linear/spline backbone and circuit priors, while Stage-2 CatBoost
   spends its heavily regularised depth-4 trees purely on nonlinear residual interactions
   (notably wet-weather cliffs and compound-stint edges).
@@ -26,7 +26,7 @@ from src.models.common import (
     SMOOTH_CATEGORICAL,
     TREE_CATEGORICAL,
     align_proba,
-    apply_temp_bias,
+    build_smooth_design,
     build_tree_design,
     build_tree_preprocessor,
     core_window_mask,
@@ -35,7 +35,7 @@ from src.models.logreg import LogReg
 
 
 class ResidualCatBoost(ClassifierMixin, BaseEstimator):
-    """Oblivious-tree CatBoost boosting strictly on top of inner-OOF LogReg logits.
+    """Oblivious-tree CatBoost boosting on race-cross-fitted LogReg logits.
 
     Parameters
     ----------
@@ -63,7 +63,7 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         Number of inner race-grouped folds used both for Stage-1 OOF logits and Stage-2 bagging.
     res_core_only : bool, default=True
         If True, Stage-2 residual trees train strictly on the official [0.30, 0.50] window
-        using the wide-window Stage-1 OOF logits as baseline.
+        using the wide-window Stage-1 cross-fitted logits as baseline.
     """
 
     def __init__(
@@ -105,20 +105,13 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         """
         self.classes_ = np.array(CLASSES)
         self.lr_ = lr_backbone
-        win = lr_backbone.oof_win_
-        y_idx = lr_backbone.oof_y_idx_
-        w = lr_backbone.oof_weights_
-
-        # 1. Convert Stage-1 inner-OOF probabilities into CatBoost's raw logit baseline.
-        # Crucial anti-leakage rule: we NEVER pass in-sample LogReg predictions here (they would
-        # look artificially accurate on training races). Passing strictly inner-GroupKFold OOF
-        # probabilities forces Stage-2 trees to learn realistic out-of-sample residual errors.
-        # CatBoost's Pool(baseline=...) adds tree outputs directly in log-odds (logit) space
-        # before softmax: final_logits = log(base_p) + catboost_delta.
-        base_p = apply_temp_bias(
-            lr_backbone.oof_probs_, lr_backbone.temperature_, lr_backbone.class_bias_
-        )
-        base_margin = np.log(np.clip(base_p, 1e-6, 1.0))
+        # The backbone's stored OOF predictions may use other CatBoost bags' races for fitting.
+        # Rebuild baselines below so each bag and each predicted race are both held out.
+        full_win = lr_backbone.oof_win_.reset_index(drop=True)
+        full_y_idx = lr_backbone.oof_y_idx_
+        full_weights = lr_backbone.oof_weights_
+        full_groups = full_win["race_id"].to_numpy()
+        D_lr = build_smooth_design(full_win, cat_cols=tuple(lr_backbone.cat_cols))
 
         # 2. Two-window strategy (res_core_only=True):
         # Stage-1 LogReg saw the wide [0.15, 0.65] window (capturing rain transitions & smooth
@@ -126,11 +119,15 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         # [0.30, 0.50] cut window. Training Stage-2 on [0.15, 0.65] caused trees to drift SOFT
         # and NONE class priors away from the official cut window; restricting Stage-2 to the
         # core window improved CV by ~0.005 while keeping WET_OR_INTER log loss around ~1.13.
+        stage2_mask = (
+            core_window_mask(full_win)
+            if self.res_core_only
+            else np.ones(len(full_win), dtype=bool)
+        )
+        win = full_win.loc[stage2_mask].reset_index(drop=True)
+        y_idx = full_y_idx[stage2_mask]
+        w = full_weights[stage2_mask]
         if self.res_core_only:
-            c_mask = core_window_mask(win)
-            win = win.loc[c_mask].reset_index(drop=True)
-            y_idx = y_idx[c_mask]
-            base_margin = base_margin[c_mask]
             counts = win.groupby(DRIVER_KEYS)["lap_number"].transform("count").to_numpy(dtype=float)
             w = 1.0 / counts
 
@@ -153,12 +150,39 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         self.res_models_ = []
 
         for k, (tr_i, _) in enumerate(gkf.split(D_tr, y_idx, groups=groups)):
+            # Refit the LR baseline using only this CatBoost bag's races, then cross-fit it
+            # by race within that subset. Neither the row's label nor the bag's held-out race
+            # labels can affect its training baseline margin.
+            bag_races = np.unique(groups[tr_i])
+            bag_mask = np.isin(full_groups, bag_races)
+            bag_win = full_win.loc[bag_mask].reset_index(drop=True)
+            bag_D = D_lr.loc[bag_mask].reset_index(drop=True)
+            bag_y_idx = full_y_idx[bag_mask]
+            bag_weights = full_weights[bag_mask]
+            bag_groups = full_groups[bag_mask]
+            bag_splits = min(self.cal_folds, pd.Series(bag_groups).nunique())
+            # Use raw OOF probabilities: the backbone's temperature/bias calibration was
+            # estimated using labels across all races, including this bag's held-out races.
+            bag_oof_p = lr_backbone._cross_fitted_probs(
+                bag_D, bag_y_idx, bag_weights, bag_groups, bag_splits
+            )
+            bag_stage2_mask = stage2_mask[bag_mask]
+            bag_core = bag_win.loc[bag_stage2_mask].reset_index(drop=True)
+            # Ensure each baseline row still matches the CatBoost design/target row order.
+            expected_rows = win.iloc[tr_i][["race_id", "driver_code", "lap_number"]].reset_index(
+                drop=True
+            )
+            actual_rows = bag_core[["race_id", "driver_code", "lap_number"]]
+            if not actual_rows.equals(expected_rows):
+                raise RuntimeError("CatBoost bag rows do not align with cross-fitted LR baselines")
+            base_margin = np.log(np.clip(bag_oof_p[bag_stage2_mask], 1e-6, 1.0))
+
             # OHE low-cardinality compound/cell gives faster, lower-variance splits than online CTR.
             ct = build_tree_preprocessor(
                 list(D_tr.columns), cat_cols=TREE_CATEGORICAL, impute_numeric=False
             )
             X_tr = ct.fit_transform(D_tr.iloc[tr_i])
-            pool_tr = Pool(X_tr, y_idx[tr_i], weight=w_scaled[tr_i], baseline=base_margin[tr_i])
+            pool_tr = Pool(X_tr, y_idx[tr_i], weight=w_scaled[tr_i], baseline=base_margin)
             cb = CatBoostClassifier(
                 loss_function="MultiClass",
                 iterations=self.iterations,
@@ -192,9 +216,10 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         return self.fit_with_backbone(lr)
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
-        # At inference time, Stage-1 full-fold LogReg provides the calibrated baseline logits,
+        # At inference time, Stage-1 full-fold LogReg provides the raw baseline logits,
         # and each of the 5 race-bagged CatBoost models adds its nonlinear residual delta.
-        base_p = self.lr_.predict_proba(X)
+        # Match the raw-probability convention used for CatBoost's cross-fitted training baselines.
+        base_p = self.lr_.predict_proba_uncalibrated(X)
         base_margin = np.log(np.clip(base_p, 1e-6, 1.0))
         D = build_tree_design(X, cat_cols=TREE_CATEGORICAL)
         preds = []

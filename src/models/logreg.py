@@ -113,6 +113,26 @@ class LogReg(ClassifierMixin, BaseEstimator):
         pipe.fit(D, y_idx, logisticregression__sample_weight=weights)
         return pipe
 
+    def _cross_fitted_probs(
+        self,
+        D: pd.DataFrame,
+        y_idx: np.ndarray,
+        weights: np.ndarray,
+        groups: np.ndarray,
+        n_splits: int,
+    ) -> np.ndarray:
+        """Predict each race using a pipeline trained without that race.
+
+        ResidualCatBoost uses these probabilities as training baselines, so grouping by race
+        prevents any lap from the predicted race influencing its own baseline.
+        """
+        gkf = GroupKFold(n_splits=n_splits)
+        oof_p = np.zeros((len(D), len(CLASSES)), dtype=float)
+        for tr_i, va_i in gkf.split(D, y_idx, groups=groups):
+            fold_pipe = self._fit_one(D.iloc[tr_i], y_idx[tr_i], weights[tr_i])
+            oof_p[va_i] = align_proba(fold_pipe, D.iloc[va_i])
+        return oof_p
+
     def fit(self, X: pd.DataFrame, y):
         self.classes_ = np.array(CLASSES)
 
@@ -150,11 +170,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         if self.calibrate:
             n_splits = min(self.cal_folds, pd.Series(groups).nunique())
             if n_splits >= 2:
-                gkf = GroupKFold(n_splits=n_splits)
-                oof_p = np.zeros((len(win), len(CLASSES)), dtype=float)
-                for tr_i, va_i in gkf.split(D, y_idx, groups=groups):
-                    fold_pipe = self._fit_one(D.iloc[tr_i], y_idx[tr_i], weights[tr_i])
-                    oof_p[va_i] = align_proba(fold_pipe, D.iloc[va_i])
+                oof_p = self._cross_fitted_probs(D, y_idx, weights, groups, n_splits)
                 self.oof_probs_ = oof_p
 
                 # Restrict calibration objective strictly to the official [0.30, 0.50] cut window.
@@ -177,9 +193,13 @@ class LogReg(ClassifierMixin, BaseEstimator):
         self.pipe_ = self._fit_one(D, y_idx, weights)
         return self
 
-    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+    def predict_proba_uncalibrated(self, X: pd.DataFrame) -> np.ndarray:
+        """Return raw pipeline probabilities, before the OOF-fitted calibration transform."""
         D = build_smooth_design(X, cat_cols=tuple(self.cat_cols))
-        p = align_proba(self.pipe_, D)
+        return align_proba(self.pipe_, D)
+
+    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        p = self.predict_proba_uncalibrated(X)
         # Apply inner-CV temperature + bias scaling to correct residual sharpness/prior drift.
         if self.calibrate:
             p = apply_temp_bias(p, self.temperature_, self.class_bias_)
