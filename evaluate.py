@@ -2,6 +2,7 @@
 
     uv run python evaluate.py --model transition [--folds 5] [--n-cuts 5] [--save-plots]
     uv run python evaluate.py --model prior --params '{"fit_on": "all"}'
+    uv run python evaluate.py --model logreg --cv circuit   # or --cv chrono
 """
 
 import argparse
@@ -24,7 +25,7 @@ from src.metrics import (
     plot_reliability,
 )
 from src.models import build
-from src.validation import DEFAULT_MODE, DEFAULT_N_CUTS, get_folds
+from src.validation import DEFAULT_MODE, DEFAULT_N_CUTS, SCHEMES, get_folds
 
 RESULTS_CSV = RESULTS_DIR / "results.csv"
 
@@ -46,12 +47,14 @@ def main():
     ap.add_argument("--folds", type=int, default=N_FOLDS)
     ap.add_argument("--n-cuts", type=int, default=DEFAULT_N_CUTS, help="simulated cuts per eval race")
     ap.add_argument("--mode", default=DEFAULT_MODE, choices=["laps", "time"])
+    ap.add_argument("--cv", default="race", choices=SCHEMES,
+                    help="split scheme: race (GroupKFold races), circuit (unseen circuits), chrono (<=2024 -> 2025-26)")
     ap.add_argument("--save-plots", action="store_true")
     args = ap.parse_args()
     params = json.loads(args.params)
 
     fold_ll, fold_ref, oof_y, oof_p = [], [], [], []
-    for k, (tr_df, ev_df) in enumerate(get_folds(build_features(load_train()), args.folds, SEED, args.mode, args.n_cuts)):
+    for k, (tr_df, ev_df) in enumerate(get_folds(build_features(load_train()), args.folds, SEED, args.mode, args.n_cuts, args.cv)):
         model = build(args.model, **params).fit(tr_df, tr_df[TARGET])
         p = clip_and_normalise(model.predict_proba(ev_df))
         y = ev_df[TARGET].to_numpy(dtype=object)
@@ -63,9 +66,10 @@ def main():
         print(f"fold {k}: log loss {fold_ll[-1]:.4f}  (n = {len(y)}, {ev_df['race_id'].nunique()} races)")
 
     y, p = np.concatenate(oof_y), np.vstack(oof_p)
-    mean, std = float(np.mean(fold_ll)), float(np.std(fold_ll, ddof=1))
+    mean = float(np.mean(fold_ll))
+    std = float(np.std(fold_ll, ddof=1)) if len(fold_ll) > 1 else float("nan")  # chrono: 1 split
     acc = accuracy(y, p)
-    print(f"\n{args.model} {params}: CV log loss {mean:.4f} ± {std:.4f}  |  accuracy {acc:.3f}")
+    print(f"\n{args.model} {params} [cv={args.cv}]: CV log loss {mean:.4f} ± {std:.4f}  |  accuracy {acc:.3f}")
     print(f"reference: uniform ln 5 = {np.log(len(CLASSES)):.4f}  |  "
           f"all-laps prior = {np.mean(fold_ref):.4f}")
     print("\nconfusion matrix (row-normalised, pooled over folds)")
@@ -76,14 +80,21 @@ def main():
         "model": args.model,
         "params": json.dumps(params, sort_keys=True),
         "mode": args.mode,
-        "folds": args.folds,
+        "cv": args.cv,
+        "folds": 1 if args.cv == "chrono" else args.folds,
         "n_cuts": args.n_cuts,
         "cv_logloss_mean": round(mean, 5),
         "cv_logloss_std": round(std, 5),
         "accuracy": round(acc, 4),
         "git_commit": git_commit(),
     }
-    pd.DataFrame([row]).to_csv(RESULTS_CSV, mode="a", header=not RESULTS_CSV.exists(), index=False)
+    new = pd.DataFrame([row])
+    if RESULTS_CSV.exists():
+        prev = pd.read_csv(RESULTS_CSV, dtype=str)
+        if "cv" not in prev.columns:  # runs logged before --cv existed were all race-grouped
+            prev.insert(prev.columns.get_loc("mode") + 1, "cv", "race")
+        new = pd.concat([prev, new.astype(str)], ignore_index=True)
+    new.to_csv(RESULTS_CSV, index=False)
     print(f"\nappended to {RESULTS_CSV.relative_to(RESULTS_DIR.parent)}")
 
     if args.save_plots:
