@@ -1,0 +1,38 @@
+robust {'C1': 1.0, 'extra_groups': ['pace_and_degradation', 'free_pit_and_position_context', 'neutralisation_oracle', 'field_strategy_context', 'pit_and_stint_state'], 'floor': 0.02, 'lam': 0.1}: out-of-fold log loss by weather regime
+
+[cv=race] fold-mean log loss 1.0217 (pooled 1.0222)
+             rows  mean_log_loss  wet_target  mean_p_wet  share_of_loss
+regime                                                                 
+dry          7725          1.005       0.000       0.020          0.891
+rain_coming    54          1.543       0.630       0.224          0.010
+raining       226          1.115       0.239       0.109          0.029
+drying        429          1.115       0.277       0.151          0.055
+wet_steady     85          1.571       0.471       0.224          0.015
+ALL          8519          1.022       0.029       0.033          1.000
+
+[cv=circuit] fold-mean log loss 1.0547 (pooled 1.0634)
+             rows  mean_log_loss  wet_target  mean_p_wet  share_of_loss
+regime                                                                 
+dry          7725          0.975       0.000       0.020          0.832
+rain_coming    54          2.884       0.630       0.034          0.017
+raining       226          1.735       0.239       0.046          0.043
+drying        429          1.890       0.277       0.110          0.090
+wet_steady     85          1.943       0.471       0.285          0.018
+ALL          8519          1.063       0.029       0.028          1.000
+
+[cv=chrono] fold-mean log loss 0.9592 (pooled 0.9592)
+        rows  mean_log_loss  wet_target  mean_p_wet  share_of_loss
+regime                                                            
+dry     1945          0.955       0.000       0.021          0.941
+drying   113          1.036       0.018       0.087          0.059
+ALL     2058          0.959       0.001       0.025          1.000
+
+mean log loss per regime x scheme
+              race  circuit  chrono
+regime                             
+ALL          1.022    1.063   0.959
+dry          1.005    0.975   0.955
+drying       1.115    1.890   1.036
+rain_coming  1.543    2.884     NaN
+raining      1.115    1.735     NaN
+wet_steady   1.571    1.943     NaN
