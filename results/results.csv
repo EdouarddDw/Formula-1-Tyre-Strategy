@@ -37,3 +37,11 @@ date,model,params,mode,cv,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,g
 2026-12-14T18:50:22,logreg,{},laps,race,5,5,0.94367,0.06304,0.624,4f3c4b6+dirty
 2026-12-14T18:51:23,logreg,{},laps,circuit,5,5,0.99811,0.16245,0.6223,4f3c4b6+dirty
 2026-12-14T18:51:43,logreg,{},laps,chrono,1,5,0.89313,,0.6545,4f3c4b6+dirty
+2026-12-16T13:19:44,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,race,5,5,1.01475,0.09502,0.6032,2bad925
+2026-12-16T13:20:53,logreg,{},laps,race,5,5,0.94367,0.06304,0.624,2bad925+dirty
+2026-12-16T13:25:29,logreg,"{""feature_set"": ""base""}",laps,race,5,5,0.98675,0.07115,0.6036,90f037c+dirty
+2026-12-16T13:26:24,logreg,"{""design"": ""old""}",laps,race,5,5,0.97459,0.06724,0.6162,90f037c+dirty
+2026-12-16T13:27:06,logreg,"{""out_hi"": null, ""out_lo"": null}",laps,race,5,5,0.95002,0.07958,0.6254,90f037c+dirty
+2026-12-16T13:28:20,logreg,"{""feature_set"": ""base""}",laps,circuit,5,5,1.05072,0.1778,0.5955,90f037c+dirty
+2026-12-16T13:29:19,logreg,"{""design"": ""old""}",laps,circuit,5,5,1.0153,0.14698,0.6214,90f037c+dirty
+2026-12-16T13:30:03,logreg,"{""out_hi"": null, ""out_lo"": null}",laps,circuit,5,5,1.00252,0.16061,0.6142,90f037c+dirty
