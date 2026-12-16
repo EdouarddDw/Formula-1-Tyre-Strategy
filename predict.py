@@ -1,6 +1,6 @@
 """Fit a registered model on all train races and write a Kaggle submission.
 
-    uv run python predict.py --model transition [--params '{"alpha": 1}']
+    uv run python predict.py --model transition [--params '{"alpha": 1}'] [--tag probeA]
 """
 
 import argparse
@@ -42,6 +42,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
     ap.add_argument("--params", default="{}", help="JSON dict of model parameters")
+    ap.add_argument("--tag", default=None, help="optional label: submissions/<model>_<tag>_<date>.csv")
     args = ap.parse_args()
     params = json.loads(args.params)
 
@@ -57,7 +58,8 @@ def main():
     sub.insert(0, ID_COL, sample[ID_COL].to_numpy())
     check_submission(sub, sample)
 
-    path = SUBMISSIONS_DIR / f"{args.model}_{date.today().isoformat()}.csv"
+    stem = f"{args.model}_{args.tag}" if args.tag else args.model
+    path = SUBMISSIONS_DIR / f"{stem}_{date.today().isoformat()}.csv"
     sub.to_csv(path, index=False)
     print(f"wrote {path.relative_to(SUBMISSIONS_DIR.parent)}  ({len(sub)} rows)")
     print("mean predicted probabilities:", sub[CLASSES].mean().round(3).to_dict())
