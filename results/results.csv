@@ -121,3 +121,5 @@ date,model,params,mode,cv,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,g
 2026-12-17T16:24:54,mlp,"{""feature_set"": ""base""}",laps,circuit,5,5,1.06481,0.13776,0.5927,9ddc6b8+dirty
 2026-12-17T16:30:04,xgboost,"{""max_depth"": 3, ""n_bags"": 5}",laps,race,5,5,1.06844,0.17743,0.5942,9ddc6b8+dirty
 2026-12-17T16:47:41,xgboost,"{""max_depth"": 3, ""n_bags"": 5}",laps,circuit,5,5,1.10709,0.18734,0.5857,9ddc6b8+dirty
+2026-12-17T17:40:28,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""drop_ids"": true, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,race,5,5,1.02685,0.09207,0.5965,fc87db6
+2026-12-17T17:40:44,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""drop_ids"": true, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,circuit,5,5,1.07475,0.15551,0.5906,fc87db6+dirty
