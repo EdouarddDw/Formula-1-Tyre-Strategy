@@ -6,6 +6,9 @@ Any number of models, weight grid in steps of 0.1, sorted by circuit CV:
         --params '{"feature_set": "base", "design": "old", "out_lo": null, "out_hi": null, "calib_rows": "all", "C": 0.03}' '{"max_depth": 3}' \
         --cv race circuit
 
+Add --min-first 0.5 to keep only blends where the first model has weight >= 0.5. The best 2-way
+and 3-way blends (exactly that many models with non-zero weight) are listed first.
+
 Two models at given weights on A, with per-fold losses:
 
     uv run python scripts/blend_check.py --cv circuit --a logreg '{...}' --b xgboost '{}' --weights 0.5 0.7
@@ -114,13 +117,14 @@ def run_pair(feats, specs, weights, schemes, folds, n_cuts, fingerprint):
         print()
 
 
-def run_grid(feats, specs, schemes, folds, n_cuts, fingerprint):
+def run_grid(feats, specs, schemes, folds, n_cuts, fingerprint, min_first=0.0, top=10):
     """Score every weight combination under every scheme and print them, best first."""
-    grid = weight_grid(len(specs))
+    grid = [w for w in weight_grid(len(specs)) if w[0] >= min_first - 1e-9]
+    alone = [tuple(float(j == i) for j in range(len(specs))) for i in range(len(specs))]
     scores = {}
     for cv in schemes:
         ys, probs = get_oof(feats, specs, cv, folds, n_cuts, fingerprint)
-        scores[cv] = {w: float(np.mean(fold_losses(ys, probs, w))) for w in grid}
+        scores[cv] = {w: float(np.mean(fold_losses(ys, probs, w))) for w in dict.fromkeys(grid + alone)}
 
     sort_cv = "circuit" if "circuit" in schemes else schemes[0]
     ranked = sorted(grid, key=lambda w: scores[sort_cv][w])
@@ -132,15 +136,22 @@ def run_grid(feats, specs, schemes, folds, n_cuts, fingerprint):
 
     print(f"\neach model alone\n      {cols}")
     for i, (name, (model, params)) in enumerate(zip(names, specs)):
-        alone = tuple(float(j == i) for j in range(len(specs)))
-        print(f"  {name}  {fmt(alone)}  {model} {json.dumps(params)}")
+        print(f"  {name}  {fmt(alone[i])}  {model} {json.dumps(params)}")
+
+    for k in (2, 3):
+        rows = [w for w in ranked if sum(x > 0 for x in w) == k][:top]
+        if rows:
+            print(f"\nbest {k}-way blends, sorted by {sort_cv} CV")
+            print(f"      {cols}")
+        for w in rows:
+            print(f"      {fmt(w)}  " + " + ".join(f"{x:g} {n}" for x, n in zip(w, names) if x > 0))
 
     print(f"\nall weights, sorted by {sort_cv} CV  (** best, * within {TOLERANCE} of it)")
     print("  " + " ".join(f"{n:>4}" for n in names) + f" | {cols}")
     for w in ranked:
         mark = "**" if w == ranked[0] else "*" if scores[sort_cv][w] - best <= TOLERANCE else ""
-        alone = f"  ({names[w.index(1.0)]} alone)" if 1.0 in w else ""
-        print("  " + " ".join(f"{x:4.1f}" for x in w) + f" | {fmt(w)}  {mark:2}{alone}".rstrip())
+        solo = f"  ({names[w.index(1.0)]} alone)" if 1.0 in w else ""
+        print("  " + " ".join(f"{x:4.1f}" for x in w) + f" | {fmt(w)}  {mark:2}{solo}".rstrip())
 
 
 def main():
@@ -152,6 +163,8 @@ def main():
     ap.add_argument("--weights", type=float, nargs="+", help="with --a/--b: weights on model A (default 0.5)")
     ap.add_argument("--cv", nargs="+", choices=SCHEMES,
                     help="default: race circuit with --models, race with --a/--b")
+    ap.add_argument("--min-first", type=float, default=0.0,
+                    help="with --models: minimum weight on the first model")
     ap.add_argument("--folds", type=int, default=N_FOLDS)
     ap.add_argument("--n-cuts", type=int, default=DEFAULT_N_CUTS)
     args = ap.parse_args()
@@ -183,7 +196,7 @@ def main():
     if pair:
         run_pair(feats, specs, args.weights or [0.5], *common)
     else:
-        run_grid(feats, specs, *common)
+        run_grid(feats, specs, *common, min_first=args.min_first)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ hurt the leaderboard. This model is therefore deliberately rigid:
   training races (weighted mlogloss on core-window rows = expected loss over simulated cuts,
   the way logreg scores its inner folds); the median best iteration is refitted on all races.
 - Temperature-only calibration on those inner circuit-grouped out-of-fold predictions.
+- Optional seed bagging (n_bags > 1): the whole procedure is repeated with seeds SEED + i and
+  the probabilities are averaged before the (single) temperature is fitted.
 - No numeric imputation: XGBoost routes NaNs natively.
 """
 
@@ -77,6 +79,8 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
     max_rounds, early_stopping_rounds : cap and patience of the inner early stopping.
     inner_folds : circuit-grouped inner folds for early stopping + temperature.
     calibrate : fit temperature scaling on the inner out-of-fold predictions.
+    n_bags : boosters trained with row/column sampling seeds SEED + i (i < n_bags), each with
+        its own early-stopped tree count; their probabilities are averaged before calibration.
     """
 
     def __init__(
@@ -98,6 +102,7 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
         colsample_bytree: float = 0.6,
         reg_lambda: float = 10.0,
         n_jobs: int = -1,
+        n_bags: int = 1,
     ):
         self.feature_set = feature_set
         self.fit_on = fit_on
@@ -116,6 +121,7 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
         self.colsample_bytree = colsample_bytree
         self.reg_lambda = reg_lambda
         self.n_jobs = n_jobs
+        self.n_bags = n_bags
 
     # ---------------------------------------------------------------- design
     def _design(self, X: pd.DataFrame) -> pd.DataFrame:
@@ -135,7 +141,7 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
         assert not bad, f"forbidden columns reached the XGBoost design: {sorted(bad)}"
         return D
 
-    def _params(self) -> dict:
+    def _params(self, bag: int = 0) -> dict:
         return {
             "objective": "multi:softprob",
             "num_class": len(CLASSES),
@@ -147,7 +153,7 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
             "subsample": self.subsample,
             "colsample_bytree": self.colsample_bytree,
             "lambda": self.reg_lambda,
-            "seed": SEED,
+            "seed": SEED + bag,
             "nthread": self.n_jobs,
         }
 
@@ -161,6 +167,8 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
 
     # ------------------------------------------------------------------- fit
     def fit(self, X: pd.DataFrame, y):
+        if self.n_bags < 1:
+            raise ValueError(f"n_bags must be >= 1, got {self.n_bags!r}")
         self.classes_ = np.asarray(CLASSES)
         win, y_idx, w = select_training_window(
             X, y, fit_on=self.fit_on, out_lo=self.out_lo, out_hi=self.out_hi,
@@ -170,27 +178,27 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
             invalid = sorted(set(win.loc[y_idx < 0, TARGET].astype(str)))
             raise ValueError(f"training targets must be in {CLASSES}; got {invalid}")
         D = self._design(win)
-        params = self._params()
 
         # Inner circuit-grouped early stopping (+ OOF predictions for the temperature).
         groups = win["circuit_id"].to_numpy()
         n_splits = min(self.inner_folds, pd.Series(groups).nunique())
         oof = np.zeros((len(D), len(CLASSES)))
-        best = []
+        best = [[] for _ in range(self.n_bags)]  # best iteration per bag and inner fold
         for tr, va in GroupKFold(n_splits=n_splits).split(D, y_idx, groups=groups):
             ct, X_tr = self._preprocess(D.iloc[tr])
             X_va = ct.transform(D.iloc[va]).astype(float)
             dtr = xgb.DMatrix(X_tr, label=y_idx[tr], weight=w[tr])
             dva = xgb.DMatrix(X_va, label=y_idx[va], weight=w[va])
-            booster = xgb.train(
-                params, dtr, num_boost_round=self.max_rounds, evals=[(dva, "va")],
-                early_stopping_rounds=self.early_stopping_rounds, verbose_eval=False,
-            )
-            n_best = booster.best_iteration + 1
-            best.append(n_best)
-            oof[va] = align_proba(_Booster(booster, n_best), X_va)
+            for i in range(self.n_bags):
+                booster = xgb.train(
+                    self._params(i), dtr, num_boost_round=self.max_rounds, evals=[(dva, "va")],
+                    early_stopping_rounds=self.early_stopping_rounds, verbose_eval=False,
+                )
+                n_best = booster.best_iteration + 1
+                best[i].append(n_best)
+                oof[va] += align_proba(_Booster(booster, n_best), X_va) / self.n_bags
         self.inner_best_iterations_ = best
-        self.n_trees_ = max(1, int(np.median(best)))
+        self.n_trees_ = [max(1, int(np.median(b))) for b in best]  # one per bag
 
         # Temperature only (no class bias): one scalar, hard to overfit.
         if self.calibrate:
@@ -208,11 +216,14 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
         # Refit on every training race of the fold with the median best iteration.
         self.ct_, X_all = self._preprocess(D)
         dall = xgb.DMatrix(X_all, label=y_idx, weight=w)
-        self.clf_ = _Booster(xgb.train(params, dall, num_boost_round=self.n_trees_), self.n_trees_)
+        self.clfs_ = [
+            _Booster(xgb.train(self._params(i), dall, num_boost_round=n), n)
+            for i, n in enumerate(self.n_trees_)
+        ]
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
         """Return clipped, row-normalised probabilities in the fixed config.CLASSES order."""
         X_t = self.ct_.transform(self._design(X)).astype(float)
-        p = _temperature(align_proba(self.clf_, X_t), self.temperature_)
-        return clip_and_normalise(p)
+        p = sum(align_proba(clf, X_t) for clf in self.clfs_) / len(self.clfs_)
+        return clip_and_normalise(_temperature(p, self.temperature_))
