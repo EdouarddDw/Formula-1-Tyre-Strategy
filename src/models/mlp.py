@@ -20,7 +20,6 @@ import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.model_selection import GroupKFold
 from sklearn.neural_network import MLPClassifier
 
 from src.config import CLASSES, SEED
@@ -33,9 +32,11 @@ from src.models.common import (
     align_proba,
     apply_temp_bias,
     build_smooth_design,
-    build_smooth_preprocessor,
     core_window_mask,
+    extra_mask,
+    fit_smooth_preprocessor,
     fit_temp_bias,
+    inner_splits,
     select_training_window,
 )
 from src.models.logreg import IDENTITY_CATEGORICAL, OLD_SLOPES, OLD_SPLINES
@@ -71,6 +72,9 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         "full" = the current SMOOTH_* design. "base" = the numeric design of
         LogReg(feature_set="base", design="old") (BASE_NUMERIC, OLD_SLOPES, OLD_SPLINES, pitted_x_*,
         no regime block). Unlike that LogReg, circuit_id / year_cat / team are also dropped.
+    extra_weight : float, default=0.0
+        Total training weight per car of the extra rows (EXTRA_COL == 1, see
+        select_training_window); 0 = ignored. Never used for calibration.
     """
 
     def __init__(
@@ -88,6 +92,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         cal_folds: int = 5,
         cat_cols: tuple[str, ...] = SMOOTH_CATEGORICAL,
         feature_set: str = "full",
+        extra_weight: float = 0.0,
     ):
         self.hidden_layer_sizes = hidden_layer_sizes
         self.activation = activation
@@ -102,6 +107,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         self.cal_folds = cal_folds
         self.cat_cols = cat_cols
         self.feature_set = feature_set
+        self.extra_weight = extra_weight
 
     def _cat_cols(self) -> tuple[str, ...]:
         if self.feature_set == "base":
@@ -151,13 +157,14 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         # sharpest SOFT log loss (~1.54 vs ~1.58-1.60 for wide-window LogReg), maximising
         # class-level complementarity inside BlendEnsemble.
         win, y_idx, weights = select_training_window(
-            X, y, fit_on="window", out_lo=self.out_lo, out_hi=self.out_hi, out_w=self.out_w
+            X, y, fit_on="window", out_lo=self.out_lo, out_hi=self.out_hi, out_w=self.out_w,
+            extra_weight=self.extra_weight,
         )
+        extra = extra_mask(win)
         D = self._design(win)
         groups = win["race_id"].to_numpy()
 
-        n_splits = min(self.cal_folds, pd.Series(groups).nunique())
-        gkf = GroupKFold(n_splits=n_splits)
+        n_splits = min(self.cal_folds, pd.Series(groups[~extra]).nunique())
         oof_p = np.zeros((len(win), len(CLASSES)), dtype=float)
         self.bag_models_ = []
 
@@ -165,14 +172,15 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         # Each inner fold trains n_seeds random initialisations on 80% of races and predicts on
         # the held-out 20% races. Keeping all (cal_folds * n_seeds = 10) models averages out both
         # weight-init randomness and single-race variance at zero extra training cost.
-        for k, (tr_i, va_i) in enumerate(gkf.split(D, y_idx, groups=groups)):
-            ct = build_smooth_preprocessor(
-                list(D.columns),
+        for k, (tr_i, va_i) in enumerate(inner_splits(groups, extra, n_splits)):
+            ct = fit_smooth_preprocessor(
+                D.iloc[tr_i],
+                extra[tr_i],
                 cat_cols=self._cat_cols(),
                 spline_cols=OLD_SPLINES if self.feature_set == "base" else SMOOTH_SPLINES,
                 n_knots=self.n_knots,
             )
-            X_tr = ct.fit_transform(D.iloc[tr_i])
+            X_tr = ct.transform(D.iloc[tr_i])
             X_va = ct.transform(D.iloc[va_i])
             # Convert sparse one-hot blocks to dense float arrays once per fold for fast L-BFGS.
             if hasattr(X_tr, "toarray"):
@@ -188,9 +196,9 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
 
         # 3. Fit post-hoc temperature + L2 class-bias strictly on the inner-OOF core window.
         if self.calibrate:
-            c_mask = core_window_mask(win)
+            c_mask = core_window_mask(win) & ~extra  # never calibrate on extra rows
             if not c_mask.any():
-                c_mask = np.ones(len(win), dtype=bool)
+                c_mask = ~extra
             self.temperature_, self.class_bias_, _ = fit_temp_bias(
                 oof_p[c_mask], y_idx[c_mask], weights[c_mask]
             )

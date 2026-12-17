@@ -3,6 +3,7 @@
     uv run python evaluate.py --model transition [--folds 5] [--n-cuts 5] [--save-plots]
     uv run python evaluate.py --model prior --params '{"fit_on": "all"}'
     uv run python evaluate.py --model logreg --cv circuit   # or --cv chrono
+    uv run python evaluate.py --model logreg --params '{"extra_weight": 0.3}' --test-laps
 """
 
 import argparse
@@ -25,7 +26,8 @@ from src.metrics import (
     plot_reliability,
 )
 from src.models import build
-from src.validation import DEFAULT_MODE, DEFAULT_N_CUTS, SCHEMES, get_folds
+from src.models.common import extra_mask
+from src.validation import DEFAULT_MODE, DEFAULT_N_CUTS, SCHEMES, add_test_laps, get_folds
 
 RESULTS_CSV = RESULTS_DIR / "results.csv"
 
@@ -49,16 +51,35 @@ def main():
     ap.add_argument("--mode", default=DEFAULT_MODE, choices=["laps", "time"])
     ap.add_argument("--cv", default="race", choices=SCHEMES,
                     help="split scheme: race (GroupKFold races), circuit (unseen circuits), chrono (<=2024 -> 2025-26)")
+    ap.add_argument("--test-laps", action="store_true",
+                    help="add the labelled pre-cut laps of each fold's eval races to its training data "
+                         "(needs a model with an extra_weight param)")
+    ap.add_argument("--save-oof", action="store_true",
+                    help="store the OOF probabilities in the scripts/blend_check.py cache")
     ap.add_argument("--save-plots", action="store_true")
     args = ap.parse_args()
     params = json.loads(args.params)
+    # Enforced so that extra_weight > 0 in results.csv always means a --test-laps run.
+    if args.test_laps != (params.get("extra_weight", 0) > 0):
+        ap.error("--test-laps and an extra_weight > 0 in --params go together")
+    if args.save_oof and args.mode != DEFAULT_MODE:
+        ap.error(f"--save-oof needs --mode {DEFAULT_MODE}")
+    if args.save_oof:  # path computed before fitting, so it describes the code that ran
+        from scripts.blend_check import inputs_fingerprint, oof_path, save_oof
 
+        oof_file = oof_path(args.model, params, args.cv, args.folds, args.n_cuts, inputs_fingerprint(), args.test_laps)
+
+    laps = load_train()
+    folds = get_folds(build_features(laps), args.folds, SEED, args.mode, args.n_cuts, args.cv)
+    if args.test_laps:
+        folds = add_test_laps(folds, laps, args.mode)
     fold_ll, fold_ref, oof_y, oof_p = [], [], [], []
-    for k, (tr_df, ev_df) in enumerate(get_folds(build_features(load_train()), args.folds, SEED, args.mode, args.n_cuts, args.cv)):
+    for k, (tr_df, ev_df) in enumerate(folds):
         model = build(args.model, **params).fit(tr_df, tr_df[TARGET])
         p = clip_and_normalise(model.predict_proba(ev_df))
         y = ev_df[TARGET].to_numpy(dtype=object)
-        prior_all = tr_df[TARGET].value_counts(normalize=True).reindex(CLASSES, fill_value=0).to_numpy()
+        normal = tr_df[~extra_mask(tr_df)]
+        prior_all = normal[TARGET].value_counts(normalize=True).reindex(CLASSES, fill_value=0).to_numpy()
         fold_ll.append(log_loss(y, p))
         fold_ref.append(log_loss(y, np.tile(prior_all, (len(y), 1))))
         oof_y.append(y)
@@ -66,10 +87,12 @@ def main():
         print(f"fold {k}: log loss {fold_ll[-1]:.4f}  (n = {len(y)}, {ev_df['race_id'].nunique()} races)")
 
     y, p = np.concatenate(oof_y), np.vstack(oof_p)
+    if args.save_oof:
+        save_oof(oof_file, p)
     mean = float(np.mean(fold_ll))
     std = float(np.std(fold_ll, ddof=1)) if len(fold_ll) > 1 else float("nan")  # chrono: 1 split
     acc = accuracy(y, p)
-    print(f"\n{args.model} {params} [cv={args.cv}]: CV log loss {mean:.4f} ± {std:.4f}  |  accuracy {acc:.3f}")
+    print(f"\n{args.model} {params} [cv={args.cv}{', test laps' if args.test_laps else ''}]: CV log loss {mean:.4f} ± {std:.4f}  |  accuracy {acc:.3f}")
     print(f"reference: uniform ln 5 = {np.log(len(CLASSES)):.4f}  |  "
           f"all-laps prior = {np.mean(fold_ref):.4f}")
     print("\nconfusion matrix (row-normalised, pooled over folds)")
