@@ -9,6 +9,10 @@ Any number of models, weight grid in steps of 0.1, sorted by circuit CV:
 Add --min-first 0.5 to keep only blends where the first model has weight >= 0.5. The best 2-way
 and 3-way blends (exactly that many models with non-zero weight) are listed first.
 
+Add --fit-temp '[0.7, 0.3]' (one weight list per blend) to fit, instead of the grid, a single
+temperature p ** (1 / T) on each blend's OOF probabilities. The leave-one-fold-out gain (T fitted
+on the other folds) shows whether the in-sample gain is real.
+
 Two models at given weights on A, with per-fold losses:
 
     uv run python scripts/blend_check.py --cv circuit --a logreg '{...}' --b xgboost '{}' --weights 0.5 0.7
@@ -28,6 +32,7 @@ from itertools import combinations
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import minimize_scalar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -88,6 +93,38 @@ def get_oof(feats, specs: list[tuple[str, dict]], cv: str, folds: int, n_cuts: i
 def fold_losses(ys, probs, weights) -> list[float]:
     """Log loss per fold of the weighted average of the models' probabilities."""
     return [log_loss(y, sum(w * p[k] for w, p in zip(weights, probs))) for k, y in enumerate(ys)]
+
+
+def temper(p: np.ndarray, T: float) -> np.ndarray:
+    """p ** (1 / T), renormalised (same transform as scripts/blend.py --temperature)."""
+    p = p ** (1.0 / T)
+    return p / p.sum(axis=1, keepdims=True)
+
+
+def fit_temperature(ys, ps) -> float:
+    """T minimising the fold-mean log loss (the CV score) of one blend."""
+    def cv(log_t: float) -> float:
+        return float(np.mean([log_loss(y, temper(p, np.exp(log_t))) for y, p in zip(ys, ps)]))
+
+    return float(np.exp(minimize_scalar(cv, bounds=(-1, 1), method="bounded", options={"xatol": 1e-5}).x))
+
+
+def run_temp(feats, specs, blends, schemes, folds, n_cuts, fingerprint):
+    """Fit one temperature per blend and scheme; print T, gain and leave-one-fold-out gain."""
+    for cv in schemes:
+        ys, probs = get_oof(feats, specs, cv, folds, n_cuts, fingerprint)
+        for weights in blends:
+            ps = [sum(w * p[k] for w, p in zip(weights, probs)) for k in range(len(ys))]
+            T = fit_temperature(ys, ps)
+            base = [log_loss(y, p) for y, p in zip(ys, ps)]
+            new = [log_loss(y, temper(p, T)) for y, p in zip(ys, ps)]
+            print(f"[cv={cv}] weights {weights}: {np.mean(base):.5f} -> {np.mean(new):.5f} "
+                  f"(gain {np.mean(base) - np.mean(new):.5f}) at T = {T:.4f}")
+            if len(ys) > 1:
+                ts = [fit_temperature(ys[:k] + ys[k + 1:], ps[:k] + ps[k + 1:]) for k in range(len(ys))]
+                lofo = [log_loss(y, temper(p, t)) for y, p, t in zip(ys, ps, ts)]
+                print(f"    leave-one-fold-out gain {np.mean(base) - np.mean(lofo):.5f}, "
+                      f"T per fold {[round(t, 3) for t in ts]}")
 
 
 def weight_grid(n_models: int, steps: int = GRID_STEPS) -> list[tuple[float, ...]]:
@@ -165,6 +202,8 @@ def main():
                     help="default: race circuit with --models, race with --a/--b")
     ap.add_argument("--min-first", type=float, default=0.0,
                     help="with --models: minimum weight on the first model")
+    ap.add_argument("--fit-temp", type=json.loads, nargs="+", metavar="WEIGHTS",
+                    help="with --models: JSON weight lists; fit a temperature for each blend")
     ap.add_argument("--folds", type=int, default=N_FOLDS)
     ap.add_argument("--n-cuts", type=int, default=DEFAULT_N_CUTS)
     args = ap.parse_args()
@@ -182,6 +221,8 @@ def main():
         names, raw = args.models, args.params or ["{}"] * len(args.models)
         if len(raw) != len(names):
             ap.error(f"{len(names)} models but {len(raw)} --params")
+        if any(len(w) != len(names) or abs(sum(w) - 1) > 1e-9 for w in args.fit_temp or []):
+            ap.error("each --fit-temp list needs one weight per model, summing to 1")
     for n in names:
         if n not in MODELS:
             ap.error(f"unknown model {n!r}; available: {sorted(MODELS)}")
@@ -195,6 +236,8 @@ def main():
     common = (schemes, args.folds, args.n_cuts, inputs_fingerprint())
     if pair:
         run_pair(feats, specs, args.weights or [0.5], *common)
+    elif args.fit_temp:
+        run_temp(feats, specs, args.fit_temp, *common)
     else:
         run_grid(feats, specs, *common, min_first=args.min_first)
 

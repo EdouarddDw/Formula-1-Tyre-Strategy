@@ -38,10 +38,7 @@ from src.models.common import (
     fit_temp_bias,
     select_training_window,
 )
-from src.models.logreg import OLD_SLOPES, OLD_SPLINES
-
-# Categoricals that identify a circuit / season / team: never used under feature_set="base".
-_IDENTITY_CATEGORICAL = {"circuit_id", "year_cat", "team"}
+from src.models.logreg import IDENTITY_CATEGORICAL, OLD_SLOPES, OLD_SPLINES
 
 
 class BaggedMLP(ClassifierMixin, BaseEstimator):
@@ -108,7 +105,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
 
     def _cat_cols(self) -> tuple[str, ...]:
         if self.feature_set == "base":
-            return tuple(c for c in self.cat_cols if c not in _IDENTITY_CATEGORICAL)
+            return tuple(c for c in self.cat_cols if c not in IDENTITY_CATEGORICAL)
         return tuple(self.cat_cols)
 
     def _design(self, X: pd.DataFrame) -> pd.DataFrame:

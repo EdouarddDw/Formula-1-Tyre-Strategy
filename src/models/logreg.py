@@ -69,6 +69,8 @@ OLD_SPLINES = [
     "l14_pace_ratio",
 ]
 _NEW_CAUSAL = set(NEW_CAUSAL_NUMERIC)
+# Categoricals that identify a circuit / season / team (LogReg drop_ids, BaggedMLP "base").
+IDENTITY_CATEGORICAL = ("circuit_id", "year_cat", "team")
 # Regime-interaction column built from a NEW_CAUSAL feature (same_start_stopped_share);
 # dropped under feature_set="base" so no PR #12 feature enters the design.
 _REGIME_FROM_NEW_CAUSAL = ["pit_urgency_stint1"]
@@ -109,6 +111,8 @@ class LogReg(ClassifierMixin, BaseEstimator):
     calib_rows : {"core", "all"}, default="core"
         Rows used to fit temperature + class bias: "core" = official [0.30, 0.50] window rows
         only; "all" = every training-window row (pre-PR #12 behaviour).
+    drop_ids : bool, default=False
+        Remove circuit_id, year_cat and team from cat_cols, whatever the design.
     """
 
     def __init__(
@@ -126,6 +130,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         feature_set: str = "full",
         design: str = "new",
         calib_rows: str = "core",
+        drop_ids: bool = False,
     ):
         self.fit_on = fit_on
         self.out_lo = out_lo
@@ -140,6 +145,12 @@ class LogReg(ClassifierMixin, BaseEstimator):
         self.feature_set = feature_set
         self.design = design
         self.calib_rows = calib_rows
+        self.drop_ids = drop_ids
+
+    def _cat_cols(self) -> tuple[str, ...]:
+        if self.drop_ids:
+            return tuple(c for c in self.cat_cols if c not in IDENTITY_CATEGORICAL)
+        return tuple(self.cat_cols)
 
     def _spec(self) -> tuple[list[str], list[str], list[str], bool]:
         """(numeric, slopes, splines, regime_interactions) for feature_set x design."""
@@ -161,7 +172,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         numeric, slopes, _, regime = self._spec()
         D = build_smooth_design(
             X,
-            cat_cols=tuple(self.cat_cols),
+            cat_cols=self._cat_cols(),
             numeric=numeric,
             slopes=slopes,
             regime_interactions=regime,
@@ -175,7 +186,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         # curves with quadratic B-splines (n_knots=5 was the clean CV optimum; 6+ overfit).
         ct = build_smooth_preprocessor(
             list(D.columns),
-            cat_cols=tuple(self.cat_cols),
+            cat_cols=self._cat_cols(),
             spline_cols=self._spec()[2],
             n_knots=self.n_knots,
         )
