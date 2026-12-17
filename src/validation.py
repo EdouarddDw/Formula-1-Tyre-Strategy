@@ -18,6 +18,8 @@ from src.target import add_next_compound
 
 DEFAULT_MODE = "laps"  # chosen from the diagnostics below (matches the test set)
 DEFAULT_N_CUTS = 5
+SCHEMES = ("race", "circuit", "chrono")  # CV split schemes, see get_folds
+CHRONO_LAST_TRAIN_YEAR = 2024  # scheme="chrono": train on <= 2024, evaluate on later seasons
 
 
 def leader_lap_times(race_df: pd.DataFrame) -> pd.Series:
@@ -93,12 +95,21 @@ def get_folds(
     seed: int = SEED,
     mode: str = DEFAULT_MODE,
     n_cuts: int = DEFAULT_N_CUTS,
+    scheme: str = "race",
 ):
-    """Yield (train_df, eval_df) per fold, grouped by race_id.
+    """Yield (train_df, eval_df) per fold.
+
+    scheme="race": GroupKFold on race_id (default).
+    scheme="circuit": GroupKFold on circuit_id, every eval circuit unseen in training.
+    scheme="chrono": one split, train on seasons <= CHRONO_LAST_TRAIN_YEAR, evaluate on later
+    seasons (n_folds ignored).
+    Simulated cuts are drawn once per race, identical across schemes.
 
     train_df: all laps of the training races with a known target.
     eval_df: simulated official-cut rows of the held-out races (one per car per cut).
     """
+    if scheme not in SCHEMES:
+        raise ValueError(f"scheme must be one of {SCHEMES}, got {scheme!r}")
     train = add_next_compound(train, name=TARGET)
     rng = np.random.default_rng(seed)
     races = sorted(train["race_id"].unique())
@@ -106,8 +117,13 @@ def get_folds(
         [make_eval_rows(train[train["race_id"] == r], rng, mode, n_cuts) for r in races],
         ignore_index=True,
     )
-    gkf = GroupKFold(n_splits=n_folds, shuffle=True, random_state=seed)
-    for tr_idx, ev_idx in gkf.split(train, groups=train["race_id"]):
+    if scheme == "chrono":
+        is_eval = train["year"].to_numpy() > CHRONO_LAST_TRAIN_YEAR
+        splits = [(np.flatnonzero(~is_eval), np.flatnonzero(is_eval))]
+    else:
+        groups = train["race_id" if scheme == "race" else "circuit_id"]
+        splits = GroupKFold(n_splits=n_folds, shuffle=True, random_state=seed).split(train, groups=groups)
+    for tr_idx, ev_idx in splits:
         ev_races = train["race_id"].iloc[ev_idx].unique()
         train_df = train.iloc[tr_idx]
         yield (
