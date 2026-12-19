@@ -273,7 +273,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
                     c_mask = np.ones(len(win), dtype=bool)
                 else:
                     raise ValueError(f"calib_rows must be 'core' or 'all', got {self.calib_rows!r}")
-                c_mask &= ~extra  # never calibrate on extra rows
+                c_mask = c_mask & ~extra  # never calibrate on extra rows
                 if not c_mask.any():
                     c_mask = ~extra
                 self.temperature_, self.class_bias_, _ = fit_temp_bias(

@@ -82,7 +82,7 @@ $$\text{LogLoss} = -\frac{1}{N}\sum_{i=1}^{N}\sum_{k=1}^{K} y_{ik}\ln \hat p_{ik
 
 - We optimise **probabilities, not argmax**: calibration matters as much as ranking.
 - **No class weighting / resampling** — it distorts probabilities and hurts log loss.
-- Match the **test-window class priors** (HARD ≈ 47%, NONE ≈ 12%), not the all-laps priors.
+- Match the **test-window class priors** (simulated cut: HARD ≈ 35%, NONE ≈ 22%), not the all-laps priors.
 - **Never output exact 0 (or 1):** clip, e.g. `p = clip(p, 1e-4, 1)` then renormalise.
   One confident miss dominates the score.
 - Calibrate tree models (Platt / isotonic / temperature scaling on CV folds) and check
@@ -109,13 +109,16 @@ car's last observed test lap. 1,740 rows.
    cut at 30–50% of race distance; each driver's last observed lap is ≈ 15–35.
 2. **Class priors differ massively.**
    - All train laps: NONE 44%, HARD 26%, MEDIUM 17%, SOFT 12%, WET/INTER 2%
-   - Test-like window (rough EDA approximation, laps 15–32): HARD 47%, MEDIUM 26%,
-     NONE 12%, SOFT 11%, WET/INTER 3% → **recompute with the exact cut rule**.
+   - Simulated official cut (`cut_rows`, 50 cuts per race): HARD 34.6%, MEDIUM 23.8%,
+     NONE 22.3%, SOFT 16.4%, WET/INTER 2.9% (close to the `sample_submission` defaults).
 3. **Effective sample size ≈ 95 races × ~20 cars ≈ 1,900 cars**, not ~100k laps. Laps within
    a driver-race are near-duplicates → regularise, and never split randomly.
 4. **Signal lives in interactions**, not single features:
-   - current compound → next: MEDIUM→HARD 0.48, SOFT→MEDIUM 0.32, WET→INTER 0.87
-   - stint 1 → mostly HARD/MEDIUM; stint ≥ 2 → mostly NONE
+   - current compound → next, at the simulated cut: MEDIUM→HARD 0.57, SOFT→MEDIUM 0.55,
+     HARD→NONE 0.36; INTERMEDIATE→MEDIUM 0.51 / →WET_OR_INTER 0.31 (8 races only;
+     no car is on WET tyres at the cut)
+   - at the cut, stint 1 → mostly HARD (45%) / MEDIUM (30%), NONE only 5.4%;
+     stint 2 → NONE 32.7%, HARD 29.0%; stint 3 → NONE 18.0%
    - `race_progress` is the main driver of NONE (corr 0.72)
    - `rainfall_Lplus14`, humidity, low track/air temp → WET_OR_INTER
    - strong circuit effects (e.g. istanbul/hockenheimring wet, jeddah high NONE), some season effects
