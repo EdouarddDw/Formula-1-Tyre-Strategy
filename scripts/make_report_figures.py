@@ -35,7 +35,7 @@ from src.validation import cut_rows
 FIG_DIR = ROOT / "report" / "figures"
 CACHE_DIR = ROOT / "report" / ".cache"
 
-# Same colours as EDA.ipynb, one per class, used in every figure.
+# Same colours as notebooks/EDA.ipynb, one per class, used in every figure.
 CLASS_COLORS = {
     "SOFT": "#eb6834",
     "MEDIUM": "#eda100",
