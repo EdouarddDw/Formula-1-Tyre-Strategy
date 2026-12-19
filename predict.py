@@ -1,6 +1,10 @@
 """Fit a registered model on all train races and write a Kaggle submission.
 
     uv run python predict.py --model transition [--params '{"alpha": 1}'] [--tag probeA]
+    uv run python predict.py --model logreg --params '{"extra_weight": 0.3}' --test-laps
+
+--test-laps also trains on the labelled pre-cut laps of the test races (evaluate.py --test-laps
+simulates this offline).
 """
 
 import argparse
@@ -10,12 +14,13 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from src.config import CLASSES, DRIVER_KEYS, ID_COL, SUBMISSIONS_DIR, TARGET, make_id
+from src.config import CLASSES, DRIVER_KEYS, EXTRA_COL, ID_COL, SUBMISSIONS_DIR, TARGET, make_id
 from src.data import load_data
 from src.features import build_features
 from src.metrics import clip_and_normalise
 from src.models import build
 from src.target import add_next_compound
+from src.validation import labelled_visible_laps
 
 
 def last_test_laps(test: pd.DataFrame, ids: pd.Series) -> pd.DataFrame:
@@ -43,13 +48,23 @@ def main():
     ap.add_argument("--model", required=True)
     ap.add_argument("--params", default="{}", help="JSON dict of model parameters")
     ap.add_argument("--tag", default=None, help="optional label: submissions/<model>_<tag>_<date>.csv")
+    ap.add_argument("--test-laps", action="store_true",
+                    help="also train on the labelled pre-cut laps of the test races (needs extra_weight > 0)")
     args = ap.parse_args()
     params = json.loads(args.params)
+    if args.test_laps != (params.get("extra_weight", 0) > 0):
+        ap.error("--test-laps and an extra_weight > 0 in --params go together")
 
     train, test, sample = load_data()
+    extra = labelled_visible_laps(test) if args.test_laps else None
     train, test = build_features(train), build_features(test)  # before the last-lap selection
     train = add_next_compound(train, name=TARGET)
     train = train[train[TARGET].notna()].reset_index(drop=True)
+    if extra is not None:
+        assert not set(extra["race_id"]) & set(train["race_id"]) and not (extra[TARGET] == "NONE").any()
+        train = pd.concat([train.assign(**{EXTRA_COL: 0}), extra], ignore_index=True)
+        print(f"{len(extra)} extra rows, {extra.groupby(DRIVER_KEYS).ngroups} cars, {extra['race_id'].nunique()} "
+              f"test races: {extra[TARGET].value_counts().to_dict()}")
     model = build(args.model, **params).fit(train, train[TARGET])
 
     X = last_test_laps(test, sample[ID_COL])

@@ -23,7 +23,6 @@ import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import make_pipeline
 
 from src.config import CLASSES
@@ -37,9 +36,11 @@ from src.models.common import (
     align_proba,
     apply_temp_bias,
     build_smooth_design,
-    build_smooth_preprocessor,
     core_window_mask,
+    extra_mask,
+    fit_smooth_preprocessor,
     fit_temp_bias,
+    inner_splits,
     select_training_window,
 )
 
@@ -113,6 +114,9 @@ class LogReg(ClassifierMixin, BaseEstimator):
         only; "all" = every training-window row (pre-PR #12 behaviour).
     drop_ids : bool, default=False
         Remove circuit_id, year_cat and team from cat_cols, whatever the design.
+    extra_weight : float, default=0.0
+        Total training weight per car of the extra rows (EXTRA_COL == 1, see
+        select_training_window); 0 = ignored. Never used for calibration.
     """
 
     def __init__(
@@ -131,6 +135,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         design: str = "new",
         calib_rows: str = "core",
         drop_ids: bool = False,
+        extra_weight: float = 0.0,
     ):
         self.fit_on = fit_on
         self.out_lo = out_lo
@@ -146,6 +151,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         self.design = design
         self.calib_rows = calib_rows
         self.drop_ids = drop_ids
+        self.extra_weight = extra_weight
 
     def _cat_cols(self) -> tuple[str, ...]:
         if self.drop_ids:
@@ -181,20 +187,18 @@ class LogReg(ClassifierMixin, BaseEstimator):
             D = D.drop(columns=_REGIME_FROM_NEW_CAUSAL)
         return D
 
-    def _fit_one(self, D: pd.DataFrame, y_idx: np.ndarray, weights: np.ndarray):
+    def _fit_one(self, D: pd.DataFrame, y_idx: np.ndarray, weights: np.ndarray, extra: np.ndarray | None = None):
+        extra = np.zeros(len(D), dtype=bool) if extra is None else extra
         # Median-impute + standardise numerics, OHE categoricals, and expand key nonlinear
         # curves with quadratic B-splines (n_knots=5 was the clean CV optimum; 6+ overfit).
-        ct = build_smooth_preprocessor(
-            list(D.columns),
-            cat_cols=self._cat_cols(),
-            spline_cols=self._spec()[2],
-            n_knots=self.n_knots,
+        ct = fit_smooth_preprocessor(
+            D, extra, cat_cols=self._cat_cols(), spline_cols=self._spec()[2], n_knots=self.n_knots
         )
         # L2 penalty C=0.035 is scaled for unit-weighted cars (~1,450 total weight per fold),
         # shrinking noisy high-cardinality circuit/team/year indicators smoothly toward zero.
-        pipe = make_pipeline(ct, LogisticRegression(C=self.C, max_iter=3000))
-        pipe.fit(D, y_idx, logisticregression__sample_weight=weights)
-        return pipe
+        clf = LogisticRegression(C=self.C, max_iter=3000)
+        clf.fit(ct.transform(D), y_idx, sample_weight=weights)
+        return make_pipeline(ct, clf)
 
     def _cross_fitted_probs(
         self,
@@ -203,16 +207,19 @@ class LogReg(ClassifierMixin, BaseEstimator):
         weights: np.ndarray,
         groups: np.ndarray,
         n_splits: int,
+        extra: np.ndarray | None = None,
     ) -> np.ndarray:
         """Predict each race using a pipeline trained without that race.
+
+        Extra rows only join the inner training folds; their own predictions stay 0 (unused).
 
         ResidualCatBoost uses these probabilities as training baselines, so grouping by race
         prevents any lap from the predicted race influencing its own baseline.
         """
-        gkf = GroupKFold(n_splits=n_splits)
+        extra = np.zeros(len(D), dtype=bool) if extra is None else extra
         oof_p = np.zeros((len(D), len(CLASSES)), dtype=float)
-        for tr_i, va_i in gkf.split(D, y_idx, groups=groups):
-            fold_pipe = self._fit_one(D.iloc[tr_i], y_idx[tr_i], weights[tr_i])
+        for tr_i, va_i in inner_splits(groups, extra, n_splits):
+            fold_pipe = self._fit_one(D.iloc[tr_i], y_idx[tr_i], weights[tr_i], extra[tr_i])
             oof_p[va_i] = align_proba(fold_pipe, D.iloc[va_i])
         return oof_p
 
@@ -233,7 +240,9 @@ class LogReg(ClassifierMixin, BaseEstimator):
             out_hi=self.out_hi,
             out_w=self.out_w,
             n_cuts=self.n_cuts,
+            extra_weight=self.extra_weight,
         )
+        extra = extra_mask(win)
 
         # 2. Construct the smooth design matrix (base + causal features + stint1/2/3 regimes +
         # compound-specific slopes + one-hot categoricals).
@@ -242,19 +251,20 @@ class LogReg(ClassifierMixin, BaseEstimator):
 
         # Store training window + inner-OOF probabilities so ResidualCatBoost can reuse them
         # without re-running Stage 1 (strictly out-of-fold inside the training races).
-        self.oof_win_ = win
-        self.oof_y_idx_ = y_idx
-        self.oof_weights_ = weights
+        # Normal rows only: extra rows have no out-of-fold prediction.
+        self.oof_win_ = win.loc[~extra]
+        self.oof_y_idx_ = y_idx[~extra]
+        self.oof_weights_ = weights[~extra]
 
         # 3. Inner GroupKFold calibration on race_id (never splits a single race across inner
         # train/val). Calibration parameters (temperature, class_bias) are fit STRICTLY on
         # rows inside the official [0.30, 0.50] core window so the wider training window never
         # shifts predicted class priors away from the Kaggle evaluation cut distribution.
         if self.calibrate:
-            n_splits = min(self.cal_folds, pd.Series(groups).nunique())
+            n_splits = min(self.cal_folds, pd.Series(groups[~extra]).nunique())
             if n_splits >= 2:
-                oof_p = self._cross_fitted_probs(D, y_idx, weights, groups, n_splits)
-                self.oof_probs_ = oof_p
+                oof_p = self._cross_fitted_probs(D, y_idx, weights, groups, n_splits, extra)
+                self.oof_probs_ = oof_p[~extra]
 
                 # Restrict calibration objective strictly to the official [0.30, 0.50] cut window.
                 if self.calib_rows == "core":
@@ -263,8 +273,9 @@ class LogReg(ClassifierMixin, BaseEstimator):
                     c_mask = np.ones(len(win), dtype=bool)
                 else:
                     raise ValueError(f"calib_rows must be 'core' or 'all', got {self.calib_rows!r}")
+                c_mask = c_mask & ~extra  # never calibrate on extra rows
                 if not c_mask.any():
-                    c_mask = np.ones(len(win), dtype=bool)
+                    c_mask = ~extra
                 self.temperature_, self.class_bias_, _ = fit_temp_bias(
                     oof_p[c_mask], y_idx[c_mask], weights[c_mask]
                 )
@@ -278,7 +289,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
             self.class_bias_ = np.zeros(len(CLASSES), dtype=float)
 
         # 4. Refit the final linear+spline pipeline on 100% of the training races in the fold.
-        self.pipe_ = self._fit_one(D, y_idx, weights)
+        self.pipe_ = self._fit_one(D, y_idx, weights, extra)
         return self
 
     def predict_proba_uncalibrated(self, X: pd.DataFrame) -> np.ndarray:

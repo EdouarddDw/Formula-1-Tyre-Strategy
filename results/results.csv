@@ -123,3 +123,27 @@ date,model,params,mode,cv,folds,n_cuts,cv_logloss_mean,cv_logloss_std,accuracy,g
 2026-12-17T16:47:41,xgboost,"{""max_depth"": 3, ""n_bags"": 5}",laps,circuit,5,5,1.10709,0.18734,0.5857,9ddc6b8+dirty
 2026-12-17T17:40:28,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""drop_ids"": true, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,race,5,5,1.02685,0.09207,0.5965,fc87db6
 2026-12-17T17:40:44,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""drop_ids"": true, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,circuit,5,5,1.07475,0.15551,0.5906,fc87db6+dirty
+2026-12-17T18:07:23,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,race,5,5,1.01475,0.09502,0.6032,ad6e7d6
+2026-12-17T18:08:27,mlp,"{""feature_set"": ""base""}",laps,race,5,5,1.03796,0.09637,0.596,ad6e7d6+dirty
+2026-12-17T18:08:47,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,circuit,5,5,1.06452,0.15443,0.5921,ad6e7d6+dirty
+2026-12-17T18:09:52,mlp,"{""feature_set"": ""base""}",laps,circuit,5,5,1.06481,0.13776,0.5927,ad6e7d6+dirty
+2026-12-17T18:10:19,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""extra_weight"": 0.1, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,race,5,5,1.00425,0.08035,0.6038,ad6e7d6+dirty
+2026-12-17T18:11:39,mlp,"{""extra_weight"": 0.1, ""feature_set"": ""base""}",laps,race,5,5,1.02826,0.08421,0.5958,ad6e7d6+dirty
+2026-12-17T18:12:06,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""extra_weight"": 0.1, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,circuit,5,5,1.05523,0.14193,0.5954,ad6e7d6+dirty
+2026-12-17T18:13:24,mlp,"{""extra_weight"": 0.1, ""feature_set"": ""base""}",laps,circuit,5,5,1.05779,0.13148,0.5957,ad6e7d6+dirty
+2026-12-17T18:15:18,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""extra_weight"": 0.3, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,race,5,5,1.00264,0.07641,0.6037,ad6e7d6+dirty
+2026-12-17T18:16:48,mlp,"{""extra_weight"": 0.3, ""feature_set"": ""base""}",laps,race,5,5,1.0242,0.08043,0.5977,ad6e7d6+dirty
+2026-12-17T18:17:16,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""extra_weight"": 0.3, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,circuit,5,5,1.0503,0.13468,0.5955,ad6e7d6+dirty
+2026-12-17T18:18:36,mlp,"{""extra_weight"": 0.3, ""feature_set"": ""base""}",laps,circuit,5,5,1.05286,0.1251,0.5984,ad6e7d6+dirty
+2026-12-17T18:19:03,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""extra_weight"": 0.6, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,race,5,5,1.00296,0.07323,0.6014,ad6e7d6+dirty
+2026-12-17T18:20:24,mlp,"{""extra_weight"": 0.6, ""feature_set"": ""base""}",laps,race,5,5,1.02197,0.07825,0.598,ad6e7d6+dirty
+2026-12-17T18:20:51,logreg,"{""C"": 0.03, ""calib_rows"": ""all"", ""design"": ""old"", ""extra_weight"": 0.6, ""feature_set"": ""base"", ""out_hi"": null, ""out_lo"": null}",laps,circuit,5,5,1.05007,0.13119,0.5936,ad6e7d6+dirty
+2026-12-17T18:22:13,mlp,"{""extra_weight"": 0.6, ""feature_set"": ""base""}",laps,circuit,5,5,1.05035,0.12149,0.5961,ad6e7d6+dirty
+2026-12-17T18:28:11,xgboost,"{""max_depth"": 3, ""n_bags"": 5}",laps,circuit,5,5,1.10709,0.18734,0.5857,ad6e7d6+dirty
+2026-12-17T18:33:43,xgboost,"{""max_depth"": 3, ""n_bags"": 5}",laps,race,5,5,1.06844,0.17743,0.5942,ad6e7d6+dirty
+2026-12-17T18:39:56,xgboost,"{""extra_weight"": 0.1, ""max_depth"": 3, ""n_bags"": 5}",laps,circuit,5,5,1.10507,0.18707,0.5845,ad6e7d6+dirty
+2026-12-17T18:46:33,xgboost,"{""extra_weight"": 0.1, ""max_depth"": 3, ""n_bags"": 5}",laps,race,5,5,1.0688,0.18182,0.5936,ad6e7d6+dirty
+2026-12-17T19:06:37,xgboost,"{""extra_weight"": 0.3, ""max_depth"": 3, ""n_bags"": 5}",laps,circuit,5,5,1.09921,0.17841,0.5856,ad6e7d6+dirty
+2026-12-17T19:13:52,xgboost,"{""extra_weight"": 0.3, ""max_depth"": 3, ""n_bags"": 5}",laps,race,5,5,1.06067,0.15997,0.5938,ad6e7d6+dirty
+2026-12-17T19:20:33,xgboost,"{""extra_weight"": 0.6, ""max_depth"": 3, ""n_bags"": 5}",laps,circuit,5,5,1.0925,0.16773,0.5815,ad6e7d6+dirty
+2026-12-17T19:27:45,xgboost,"{""extra_weight"": 0.6, ""max_depth"": 3, ""n_bags"": 5}",laps,race,5,5,1.04692,0.12818,0.5909,ad6e7d6+dirty

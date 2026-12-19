@@ -12,6 +12,9 @@ SEED = 42
 # Fixed order = submission column order. Use it for model outputs and metrics too.
 CLASSES = ["SOFT", "MEDIUM", "HARD", "WET_OR_INTER", "NONE"]
 TARGET = "next_compound"  # train only; absent from test_laps
+# 1 = extra training row: labelled pre-cut lap of a cut (test-like) race. Such rows are used for
+# fitting only (with the models' extra_weight), never for calibration or early stopping.
+EXTRA_COL = "_extra"
 
 # --- Identifiers -------------------------------------------------------------------
 RACE_KEYS = ["race_id"]  # CV groups, e.g. "2018_01"

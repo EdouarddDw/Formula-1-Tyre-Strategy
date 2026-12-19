@@ -13,7 +13,8 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupKFold
 
-from src.config import CLASSES, CUT_FRAC_MAX, CUT_FRAC_MIN, DRIVER_KEYS, N_FOLDS, SEED, TARGET
+from src.config import CLASSES, CUT_FRAC_MAX, CUT_FRAC_MIN, DRIVER_KEYS, EXTRA_COL, N_FOLDS, SEED, TARGET
+from src.features import build_features
 from src.target import add_next_compound
 
 DEFAULT_MODE = "laps"  # chosen from the diagnostics below (matches the test set)
@@ -130,6 +131,59 @@ def get_folds(
             train_df[train_df[TARGET].notna()].reset_index(drop=True),
             eval_rows[eval_rows["race_id"].isin(ev_races)].reset_index(drop=True),
         )
+
+
+def labelled_visible_laps(cut_laps: pd.DataFrame) -> pd.DataFrame:
+    """Extra training rows of cut races: laps whose next stop and the lap after it are visible.
+
+    cut_laps: raw laps up to the cut (test_laps or simulated). Features are built on the cut laps
+    before the labelled rows are selected. Rows are flagged EXTRA_COL = 1; none is ever NONE.
+    """
+    d = add_next_compound(build_features(cut_laps), name=TARGET, complete_races=False)
+    return d[d[TARGET].notna()].assign(**{EXTRA_COL: 1}).reset_index(drop=True)
+
+
+def check_stops_before_cut(extra: pd.DataFrame, laps: pd.DataFrame, t_cut: pd.Series) -> None:
+    """Assert each extra row's next stop ends before its race's cut, and its label is the true one.
+
+    laps: full races with the full-race TARGET. t_cut: earliest cut time per race_id.
+    """
+    stops = laps.loc[laps["official_stop"].astype(bool), [*DRIVER_KEYS, "lap_number", "race_time_s"]]
+    pairs = extra[[*DRIVER_KEYS, "lap_number"]].merge(stops, on=DRIVER_KEYS, suffixes=("", "_stop"))
+    pairs = pairs[pairs["lap_number_stop"] > pairs["lap_number"]].sort_values("lap_number_stop")
+    nxt = pairs.drop_duplicates([*DRIVER_KEYS, "lap_number"])
+    assert len(nxt) == len(extra), "extra row without a later official stop"
+    assert (nxt["race_time_s"] < nxt["race_id"].map(t_cut)).all(), "next stop not before the earliest cut"
+    true = extra[[*DRIVER_KEYS, "lap_number", TARGET]].merge(
+        laps[[*DRIVER_KEYS, "lap_number", TARGET]], on=[*DRIVER_KEYS, "lap_number"], suffixes=("", "_full")
+    )
+    assert len(true) == len(extra) and (true[TARGET] == true[f"{TARGET}_full"]).all(), "label differs from full race"
+    assert not (extra[TARGET] == "NONE").any(), "extra rows cannot be NONE"
+
+
+def add_test_laps(folds, laps: pd.DataFrame, mode: str = DEFAULT_MODE, verbose: bool = True):
+    """Wrap get_folds: add the labelled pre-cut laps of each fold's eval races to its train_df.
+
+    Simulates training on labelled test laps. Every eval race is cut at the EARLIEST of its
+    simulated cuts, so no extra row reveals anything past any eval row's cut. Eval rows unchanged.
+    laps: raw laps of all training races (load_train()).
+    """
+    laps = add_next_compound(laps, name=TARGET)
+    by_race = dict(list(laps.groupby("race_id")))
+    for k, (tr, ev) in enumerate(folds):
+        u = ev.groupby("race_id")["cut_u"].min()
+        t_cut = ev.groupby("race_id")["cut_time_s"].min()
+        cut = pd.concat([cut_race(by_race[r], u[r], mode) for r in u.index])
+        assert (cut["race_time_s"] <= cut["race_id"].map(t_cut)).all()
+        extra = labelled_visible_laps(cut)
+        check_stops_before_cut(extra, laps, t_cut)
+        assert not set(extra["race_id"]) & set(tr["race_id"])
+        if verbose:
+            cars = extra.groupby(DRIVER_KEYS).ngroups
+            dist = extra[TARGET].value_counts().reindex(CLASSES, fill_value=0).to_dict()
+            print(f"fold {k}: {len(extra)} extra rows, {cars} cars, {extra['race_id'].nunique()}/{len(u)} "
+                  f"eval races, {dist}", flush=True)
+        yield pd.concat([tr.assign(**{EXTRA_COL: 0}), extra], ignore_index=True), ev
 
 
 if __name__ == "__main__":

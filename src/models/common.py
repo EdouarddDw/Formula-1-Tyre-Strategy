@@ -19,10 +19,11 @@ from scipy.optimize import minimize
 from scipy.special import log_softmax, softmax
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
+from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, SplineTransformer, StandardScaler
 
-from src.config import CLASSES, CUT_FRAC_MAX, CUT_FRAC_MIN, DRIVER_KEYS, SEED, TARGET
+from src.config import CLASSES, CUT_FRAC_MAX, CUT_FRAC_MIN, DRIVER_KEYS, EXTRA_COL, SEED, TARGET
 
 DRY = ("SOFT", "MEDIUM", "HARD")
 CLASS_TO_IDX = {c: i for i, c in enumerate(CLASSES)}
@@ -129,6 +130,7 @@ def select_training_window(
     out_hi: float | None = None,
     out_w: float = 0.30,
     n_cuts: int = 20,
+    extra_weight: float = 0.0,
 ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Select training rows and per-car unit weights (deterministic for 'window').
 
@@ -136,7 +138,28 @@ def select_training_window(
     official cut range [0.30, 0.50] keep full relative weight 1.0 while surrounding boundary
     laps receive downweighted weight out_w. Weights are normalised per driver-race so every
     car contributes total weight 1.0 regardless of how many laps it ran in the window.
+
+    Extra rows (EXTRA_COL == 1, labelled pre-cut laps of cut races) bypass the window. With
+    extra_weight > 0 they are appended after the normal rows, each weighted extra_weight / (extra
+    rows of that car); with extra_weight = 0 they are dropped. Normal rows never change.
     """
+    if extra_weight < 0:
+        raise ValueError(f"extra_weight must be >= 0, got {extra_weight!r}")
+    if EXTRA_COL in X.columns:
+        extra = extra_mask(X)
+        y = np.asarray(y, dtype=object)
+        win, y_idx, w = select_training_window(
+            X.loc[~extra].drop(columns=EXTRA_COL), y[~extra], fit_on, out_lo, out_hi, out_w, n_cuts
+        )
+        if extra_weight == 0 or not extra.any():
+            return win, y_idx, w
+        ex = X.loc[extra].assign(**{TARGET: y[extra]})
+        n_rows = ex.groupby(DRIVER_KEYS)["lap_number"].transform("size").to_numpy(dtype=float)
+        ex_idx = pd.Index(CLASSES).get_indexer(ex[TARGET])
+        assert (ex_idx >= 0).all(), "extra rows must have a known target"
+        win = pd.concat([win.assign(**{EXTRA_COL: 0}), ex], ignore_index=True)
+        return win, np.concatenate([y_idx, ex_idx]), np.concatenate([w, extra_weight / n_rows])
+
     df = X.assign(**{TARGET: np.asarray(y, dtype=object)})
     if fit_on == "window":
         rp = df["race_progress"].astype(float)
@@ -180,6 +203,25 @@ def select_training_window(
     # Convert string labels to integer indices in config.CLASSES order (NOT alphabetical!).
     y_idx = pd.Index(CLASSES).get_indexer(win[TARGET].astype(object).to_numpy())
     return win, y_idx, w
+
+
+def extra_mask(df: pd.DataFrame) -> np.ndarray:
+    """Boolean mask of the extra training rows (all False without an EXTRA_COL column)."""
+    if EXTRA_COL not in df.columns:
+        return np.zeros(len(df), dtype=bool)
+    return (df[EXTRA_COL] == 1).to_numpy(dtype=bool)
+
+
+def inner_splits(groups: np.ndarray, extra: np.ndarray, n_splits: int):
+    """GroupKFold (train, validation) positions with validation on normal rows only.
+
+    The folds are those of the normal rows alone; extra rows only join the training side, unless
+    their group is held out (e.g. another race at a held-out circuit).
+    """
+    normal, ex = np.flatnonzero(~extra), np.flatnonzero(extra)
+    for tr, va in GroupKFold(n_splits=n_splits).split(normal, groups=groups[normal]):
+        keep = ex[~np.isin(groups[ex], groups[normal[va]])]
+        yield np.concatenate([normal[tr], keep]), normal[va]
 
 
 def core_window_mask(df: pd.DataFrame) -> np.ndarray:
@@ -403,8 +445,12 @@ def build_smooth_preprocessor(
     cat_cols: tuple[str, ...] = SMOOTH_CATEGORICAL,
     spline_cols: list[str] | tuple[str, ...] = SMOOTH_SPLINES,
     n_knots: int = 5,
+    categories: list | str = "auto",
 ) -> ColumnTransformer:
-    """Median-impute + standardise numerics, one-hot encode categoricals, add B-splines."""
+    """Median-impute + standardise numerics, one-hot encode categoricals, add B-splines.
+
+    categories: one-hot levels per categorical column ("auto" = those of the fitted rows).
+    """
     cat_list = [c for c in cat_cols if c in columns]
     num_cols = [c for c in columns if c not in cat_list]
     spl_cols = [c for c in spline_cols if c in num_cols]
@@ -414,7 +460,8 @@ def build_smooth_preprocessor(
         ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), num_cols),
     ]
     if cat_list:
-        transformers.append(("cat", OneHotEncoder(handle_unknown="ignore"), cat_list))
+        ohe = OneHotEncoder(categories=categories, handle_unknown="ignore")
+        transformers.append(("cat", ohe, cat_list))
     if n_knots >= 2 and spl_cols:
         # Quadratic B-splines (degree=2, 5 knots) capture nonlinear cliffs (e.g. stint-to-flag
         # threshold for NONE vs 2-stop, or pit-window cliff at tyre_life_vs_same_start_pit = 0).
@@ -430,6 +477,28 @@ def build_smooth_preprocessor(
             )
         )
     return ColumnTransformer(transformers)
+
+
+def fit_smooth_preprocessor(
+    D: pd.DataFrame,
+    extra: np.ndarray,
+    cat_cols: tuple[str, ...] = SMOOTH_CATEGORICAL,
+    spline_cols: list[str] | tuple[str, ...] = SMOOTH_SPLINES,
+    n_knots: int = 5,
+) -> ColumnTransformer:
+    """Fit the smooth preprocessor on the normal rows of D.
+
+    Medians, scales and spline knots are unweighted, so early extra laps would otherwise move them
+    even at a tiny extra_weight. Only the one-hot levels also include the extra rows (a circuit
+    may occur in extra rows only).
+    """
+    cats: list | str = "auto"
+    if extra.any():
+        cats = [np.unique(D[c].to_numpy(dtype=object)) for c in cat_cols if c in D.columns]
+    ct = build_smooth_preprocessor(
+        list(D.columns), cat_cols=cat_cols, spline_cols=spline_cols, n_knots=n_knots, categories=cats
+    )
+    return ct.fit(D.loc[~extra])
 
 
 def build_tree_preprocessor(

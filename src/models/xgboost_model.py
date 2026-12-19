@@ -25,7 +25,6 @@ import xgboost as xgb
 from scipy.optimize import minimize_scalar
 from scipy.special import softmax
 from sklearn.base import BaseEstimator, ClassifierMixin
-from sklearn.model_selection import GroupKFold
 
 from src.config import CLASSES, SEED, TARGET
 from src.metrics import clip_and_normalise
@@ -36,6 +35,8 @@ from src.models.common import (
     align_proba,
     build_tree_design,
     build_tree_preprocessor,
+    extra_mask,
+    inner_splits,
     select_training_window,
 )
 
@@ -81,6 +82,8 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
     calibrate : fit temperature scaling on the inner out-of-fold predictions.
     n_bags : boosters trained with row/column sampling seeds SEED + i (i < n_bags), each with
         its own early-stopped tree count; their probabilities are averaged before calibration.
+    extra_weight : total training weight per car of the extra rows (EXTRA_COL == 1, see
+        `select_training_window`); 0 = ignored. Never used for early stopping or the temperature.
     """
 
     def __init__(
@@ -103,6 +106,7 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
         reg_lambda: float = 10.0,
         n_jobs: int = -1,
         n_bags: int = 1,
+        extra_weight: float = 0.0,
     ):
         self.feature_set = feature_set
         self.fit_on = fit_on
@@ -122,6 +126,7 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
         self.reg_lambda = reg_lambda
         self.n_jobs = n_jobs
         self.n_bags = n_bags
+        self.extra_weight = extra_weight
 
     # ---------------------------------------------------------------- design
     def _design(self, X: pd.DataFrame) -> pd.DataFrame:
@@ -173,7 +178,9 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
         win, y_idx, w = select_training_window(
             X, y, fit_on=self.fit_on, out_lo=self.out_lo, out_hi=self.out_hi,
             out_w=self.out_w, n_cuts=self.n_cuts,
+            extra_weight=self.extra_weight,
         )
+        extra = extra_mask(win)
         if (y_idx < 0).any():
             invalid = sorted(set(win.loc[y_idx < 0, TARGET].astype(str)))
             raise ValueError(f"training targets must be in {CLASSES}; got {invalid}")
@@ -181,10 +188,10 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
 
         # Inner circuit-grouped early stopping (+ OOF predictions for the temperature).
         groups = win["circuit_id"].to_numpy()
-        n_splits = min(self.inner_folds, pd.Series(groups).nunique())
+        n_splits = min(self.inner_folds, pd.Series(groups[~extra]).nunique())
         oof = np.zeros((len(D), len(CLASSES)))
         best = [[] for _ in range(self.n_bags)]  # best iteration per bag and inner fold
-        for tr, va in GroupKFold(n_splits=n_splits).split(D, y_idx, groups=groups):
+        for tr, va in inner_splits(groups, extra, n_splits):
             ct, X_tr = self._preprocess(D.iloc[tr])
             X_va = ct.transform(D.iloc[va]).astype(float)
             dtr = xgb.DMatrix(X_tr, label=y_idx[tr], weight=w[tr])
@@ -202,12 +209,13 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
 
         # Temperature only (no class bias): one scalar, hard to overfit.
         if self.calibrate:
-            ww = w / w.sum()
-            rows = np.arange(len(y_idx))
+            p_oof, y_oof, w_oof = oof[~extra], y_idx[~extra], w[~extra]
+            ww = w_oof / w_oof.sum()
+            rows = np.arange(len(y_oof))
 
             def nll(log_t: float) -> float:
-                p = _temperature(oof, np.exp(log_t))
-                return float(-np.sum(ww * np.log(p[rows, y_idx])))
+                p = _temperature(p_oof, np.exp(log_t))
+                return float(-np.sum(ww * np.log(p[rows, y_oof])))
 
             self.temperature_ = float(np.exp(minimize_scalar(nll, bounds=(-2, 2), method="bounded").x))
         else:

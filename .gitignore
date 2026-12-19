@@ -234,7 +234,13 @@ catboost_info/
 
 # Run log is shared (overrides *.csv above)
 !results/results.csv
+# Report tables (CSV twins of report/tables/*.tex)
+!report/tables/*.csv
 
 # Stop tracking VS Code settings
-.vscode/.Rhistory
+.vscode/
+.Rhistory
 results/oof/
+
+# Report figure cache (OOF predictions, fitted fold models)
+report/.cache/
