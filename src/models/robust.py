@@ -99,6 +99,70 @@ def compound_class(X: pd.DataFrame) -> np.ndarray:
     return np.where(comp.isin(DRY), comp.astype(str), np.where(comp.isin(WET_TYRES), "WET", "UNKNOWN"))
 
 
+
+def _table_cells(X: pd.DataFrame) -> pd.Series:
+    return pd.Series(weather_regime(X)) + "|" + compound_class(X)
+
+
+def fit_weather_table(
+    X: pd.DataFrame, y_idx: np.ndarray, w: np.ndarray, alpha: float
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """P(class | weather regime x compound class), weighted counts (cars) + alpha * global prior.
+
+    Returns (cell -> probabilities, global prior).
+    """
+    prior = np.bincount(y_idx, weights=w, minlength=len(CLASSES)) / w.sum()
+    prior = np.clip(prior, 1e-4, None) / np.clip(prior, 1e-4, None).sum()
+    cells = _table_cells(X)
+    table = {}
+    for cell, idx in cells.groupby(cells).groups.items():
+        idx = np.asarray(idx)
+        counts = np.bincount(y_idx[idx], weights=w[idx], minlength=len(CLASSES))
+        table[cell] = (counts + alpha * prior) / (counts.sum() + alpha)
+    return table, prior
+
+
+def predict_weather_table(table: dict[str, np.ndarray], prior: np.ndarray, X: pd.DataFrame) -> np.ndarray:
+    """Table row of each car's cell; unseen cells fall back to the global prior."""
+    return np.vstack([table.get(c, prior) for c in _table_cells(X)])
+
+
+class WeatherTable(ClassifierMixin, BaseEstimator):
+    """The weather-aware transition table of RobustTwoStage as a model of its own.
+
+    Same training rows / weights and table_alpha defaults as RobustTwoStage; no calibration
+    (smoothed frequencies) and no floor (the smoothing already keeps every class above 0).
+    """
+
+    def __init__(
+        self,
+        table_alpha: float = 5.0,
+        fit_on: str = "window",
+        out_lo: float | None = 0.15,
+        out_hi: float | None = 0.65,
+        out_w: float = 0.30,
+        n_cuts: int = 20,
+    ):
+        self.table_alpha = table_alpha
+        self.fit_on = fit_on
+        self.out_lo = out_lo
+        self.out_hi = out_hi
+        self.out_w = out_w
+        self.n_cuts = n_cuts
+
+    def fit(self, X: pd.DataFrame, y):
+        self.classes_ = np.array(CLASSES)
+        win, y_idx, w = select_training_window(
+            X, y, fit_on=self.fit_on, out_lo=self.out_lo, out_hi=self.out_hi,
+            out_w=self.out_w, n_cuts=self.n_cuts,
+        )
+        self.table_, self.prior_ = fit_weather_table(win, y_idx, w, self.table_alpha)
+        return self
+
+    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        return predict_weather_table(self.table_, self.prior_, X)
+
+
 class RobustTwoStage(ClassifierMixin, BaseEstimator):
     """Two-stage L2 logistic + weather-aware transition-table shrinkage + temperature + floor.
 
@@ -181,15 +245,7 @@ class RobustTwoStage(ClassifierMixin, BaseEstimator):
         y2 = np.array([STOP_CLASSES.index(CLASSES[i]) for i in y_idx[m]])
         s2 = self._pipe(list(D.columns), self.C2).fit(D[m], y2, logisticregression__sample_weight=w[m])
 
-        # Weather-aware transition table, weighted counts (cars) + alpha * global prior.
-        prior = np.bincount(y_idx, weights=w, minlength=len(CLASSES)) / w.sum()
-        prior = np.clip(prior, 1e-4, None) / np.clip(prior, 1e-4, None).sum()
-        cells = pd.Series(weather_regime(X)) + "|" + compound_class(X)
-        table = {}
-        for cell, idx in cells.groupby(cells).groups.items():
-            idx = np.asarray(idx)
-            counts = np.bincount(y_idx[idx], weights=w[idx], minlength=len(CLASSES))
-            table[cell] = (counts + self.table_alpha * prior) / (counts.sum() + self.table_alpha)
+        table, prior = fit_weather_table(X, y_idx, w, self.table_alpha)
         return {"s1": s1, "s2": s2, "table": table, "prior": prior}
 
     def _predict_core(self, core: dict, D: pd.DataFrame, X: pd.DataFrame) -> np.ndarray:
@@ -200,8 +256,7 @@ class RobustTwoStage(ClassifierMixin, BaseEstimator):
         for j, c in enumerate(STOP_CLASSES):
             p_model[:, CLASSES.index(c)] = p_stop * p2[:, j]
         p_model[:, NONE_IDX] = 1.0 - p_stop
-        cells = pd.Series(weather_regime(X)) + "|" + compound_class(X)
-        p_table = np.vstack([core["table"].get(c, core["prior"]) for c in cells])
+        p_table = predict_weather_table(core["table"], core["prior"], X)
         return (1.0 - self.lam) * p_model + self.lam * p_table
 
     @staticmethod

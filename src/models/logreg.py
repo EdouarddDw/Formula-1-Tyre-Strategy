@@ -28,6 +28,8 @@ from sklearn.pipeline import make_pipeline
 
 from src.config import CLASSES
 from src.models.common import (
+    BASE_NUMERIC,
+    NEW_CAUSAL_NUMERIC,
     SMOOTH_CATEGORICAL,
     SMOOTH_NUMERIC,
     SMOOTH_SLOPES,
@@ -47,6 +49,31 @@ SLOPES = SMOOTH_SLOPES
 SPLINES = SMOOTH_SPLINES
 CATEGORICAL = list(SMOOTH_CATEGORICAL)
 _design = build_smooth_design
+
+# Pre-PR #12 design (src/models/logreg.py at commit 8a24999), used when design="old":
+# 7 compound-specific slopes, 5 quadratic B-spline curves, pitted_x_* columns, no regime block.
+OLD_SLOPES = [
+    "race_progress",
+    "eff_stint_to_flag_frac",
+    "owes_second_dry",
+    "race_mid_c",
+    "field_post_hard",
+    "field_post_medium",
+    "field_post_soft",
+]
+OLD_SPLINES = [
+    "race_progress",
+    "laps_remaining",
+    "eff_tyre_life",
+    "eff_stint_to_flag_frac",
+    "l14_pace_ratio",
+]
+_NEW_CAUSAL = set(NEW_CAUSAL_NUMERIC)
+# Categoricals that identify a circuit / season / team (LogReg drop_ids, BaggedMLP "base").
+IDENTITY_CATEGORICAL = ("circuit_id", "year_cat", "team")
+# Regime-interaction column built from a NEW_CAUSAL feature (same_start_stopped_share);
+# dropped under feature_set="base" so no PR #12 feature enters the design.
+_REGIME_FROM_NEW_CAUSAL = ["pit_urgency_stint1"]
 
 
 class LogReg(ClassifierMixin, BaseEstimator):
@@ -75,6 +102,17 @@ class LogReg(ClassifierMixin, BaseEstimator):
     cat_cols : tuple of str, default=SMOOTH_CATEGORICAL
         Categorical columns included via one-hot encoding (drop circuit_id/year_cat/team for
         a purely physical track-agnostic model).
+    feature_set : {"full", "base"}, default="full"
+        "full" = SMOOTH_NUMERIC; "base" = BASE_NUMERIC only: every design column that reads a
+        NEW_CAUSAL_NUMERIC feature (numeric block, slopes, splines, pit_urgency_stint1) is dropped.
+    design : {"new", "old"}, default="new"
+        "new" = SMOOTH_SLOPES + SMOOTH_SPLINES + regime interactions; "old" = the pre-PR #12
+        design (OLD_SLOPES + OLD_SPLINES + pitted_x_*, no regime interactions).
+    calib_rows : {"core", "all"}, default="core"
+        Rows used to fit temperature + class bias: "core" = official [0.30, 0.50] window rows
+        only; "all" = every training-window row (pre-PR #12 behaviour).
+    drop_ids : bool, default=False
+        Remove circuit_id, year_cat and team from cat_cols, whatever the design.
     """
 
     def __init__(
@@ -89,6 +127,10 @@ class LogReg(ClassifierMixin, BaseEstimator):
         cal_folds: int = 5,
         n_knots: int = 5,
         cat_cols: tuple[str, ...] = SMOOTH_CATEGORICAL,
+        feature_set: str = "full",
+        design: str = "new",
+        calib_rows: str = "core",
+        drop_ids: bool = False,
     ):
         self.fit_on = fit_on
         self.out_lo = out_lo
@@ -100,12 +142,53 @@ class LogReg(ClassifierMixin, BaseEstimator):
         self.cal_folds = cal_folds
         self.n_knots = n_knots
         self.cat_cols = cat_cols
+        self.feature_set = feature_set
+        self.design = design
+        self.calib_rows = calib_rows
+        self.drop_ids = drop_ids
+
+    def _cat_cols(self) -> tuple[str, ...]:
+        if self.drop_ids:
+            return tuple(c for c in self.cat_cols if c not in IDENTITY_CATEGORICAL)
+        return tuple(self.cat_cols)
+
+    def _spec(self) -> tuple[list[str], list[str], list[str], bool]:
+        """(numeric, slopes, splines, regime_interactions) for feature_set x design."""
+        if self.feature_set not in ("full", "base"):
+            raise ValueError(f"feature_set must be 'full' or 'base', got {self.feature_set!r}")
+        if self.design not in ("new", "old"):
+            raise ValueError(f"design must be 'new' or 'old', got {self.design!r}")
+        numeric = list(SMOOTH_NUMERIC) if self.feature_set == "full" else list(BASE_NUMERIC)
+        if self.design == "new":
+            slopes, splines, regime = list(SMOOTH_SLOPES), list(SMOOTH_SPLINES), True
+        else:
+            slopes, splines, regime = list(OLD_SLOPES), list(OLD_SPLINES), False
+        if self.feature_set == "base":
+            slopes = [f for f in slopes if f not in _NEW_CAUSAL]
+            splines = [f for f in splines if f not in _NEW_CAUSAL]
+        return numeric, slopes, splines, regime
+
+    def _design(self, X: pd.DataFrame) -> pd.DataFrame:
+        numeric, slopes, _, regime = self._spec()
+        D = build_smooth_design(
+            X,
+            cat_cols=self._cat_cols(),
+            numeric=numeric,
+            slopes=slopes,
+            regime_interactions=regime,
+        )
+        if self.feature_set == "base" and regime:
+            D = D.drop(columns=_REGIME_FROM_NEW_CAUSAL)
+        return D
 
     def _fit_one(self, D: pd.DataFrame, y_idx: np.ndarray, weights: np.ndarray):
         # Median-impute + standardise numerics, OHE categoricals, and expand key nonlinear
         # curves with quadratic B-splines (n_knots=5 was the clean CV optimum; 6+ overfit).
         ct = build_smooth_preprocessor(
-            list(D.columns), cat_cols=tuple(self.cat_cols), n_knots=self.n_knots
+            list(D.columns),
+            cat_cols=self._cat_cols(),
+            spline_cols=self._spec()[2],
+            n_knots=self.n_knots,
         )
         # L2 penalty C=0.035 is scaled for unit-weighted cars (~1,450 total weight per fold),
         # shrinking noisy high-cardinality circuit/team/year indicators smoothly toward zero.
@@ -154,7 +237,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
 
         # 2. Construct the smooth design matrix (base + causal features + stint1/2/3 regimes +
         # compound-specific slopes + one-hot categoricals).
-        D = build_smooth_design(win, cat_cols=tuple(self.cat_cols))
+        D = self._design(win)
         groups = win["race_id"].to_numpy()
 
         # Store training window + inner-OOF probabilities so ResidualCatBoost can reuse them
@@ -174,7 +257,12 @@ class LogReg(ClassifierMixin, BaseEstimator):
                 self.oof_probs_ = oof_p
 
                 # Restrict calibration objective strictly to the official [0.30, 0.50] cut window.
-                c_mask = core_window_mask(win)
+                if self.calib_rows == "core":
+                    c_mask = core_window_mask(win)
+                elif self.calib_rows == "all":
+                    c_mask = np.ones(len(win), dtype=bool)
+                else:
+                    raise ValueError(f"calib_rows must be 'core' or 'all', got {self.calib_rows!r}")
                 if not c_mask.any():
                     c_mask = np.ones(len(win), dtype=bool)
                 self.temperature_, self.class_bias_, _ = fit_temp_bias(
@@ -195,7 +283,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
 
     def predict_proba_uncalibrated(self, X: pd.DataFrame) -> np.ndarray:
         """Return raw pipeline probabilities, before the OOF-fitted calibration transform."""
-        D = build_smooth_design(X, cat_cols=tuple(self.cat_cols))
+        D = self._design(X)
         return align_proba(self.pipe_, D)
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:

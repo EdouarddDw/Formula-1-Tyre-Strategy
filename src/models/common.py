@@ -320,18 +320,27 @@ def _add_regime_interactions(D: pd.DataFrame, X: pd.DataFrame, include_3way: boo
 def build_smooth_design(
     X: pd.DataFrame,
     cat_cols: tuple[str, ...] = SMOOTH_CATEGORICAL,
+    numeric: list[str] | tuple[str, ...] = SMOOTH_NUMERIC,
+    slopes: list[str] | tuple[str, ...] = SMOOTH_SLOPES,
+    regime_interactions: bool = True,
 ) -> pd.DataFrame:
-    """Build the full domain-interaction design matrix for smooth models (LogReg, MLP)."""
+    """Build the full domain-interaction design matrix for smooth models (LogReg, MLP).
+
+    numeric / slopes / regime_interactions default to the current design; LogReg overrides
+    them to reproduce the pre-PR #12 design (BASE_NUMERIC, its 7 slopes, no regime block).
+    """
     comp = X["compound"].astype(object).fillna("UNKNOWN")
-    D = X[SMOOTH_NUMERIC].astype(float).copy()
-    _add_regime_interactions(D, X, include_3way=True)
+    D = X[list(numeric)].astype(float).copy()
+    if regime_interactions:
+        _add_regime_interactions(D, X, include_3way=True)
 
     # Dry-compound-specific linear slopes (e.g. tyre_life_vs_same_start_pit and used_* have
     # completely different meanings depending on whether the car is currently on S, M, or H).
+    # Values are read from X so a slope feature need not be in the numeric block.
     for c in DRY:
         mask = (comp == c).to_numpy()
-        for f in SMOOTH_SLOPES:
-            D[f"{c}_x_{f}"] = mask * D[f].fillna(0.0).to_numpy()
+        for f in slopes:
+            D[f"{c}_x_{f}"] = mask * X[f].astype(float).fillna(0.0).to_numpy()
 
     # Pit-lap interactions distinguish early vs late current-lap stops (remember official_stop
     # on lap L does not count as the target stop, so lap L shifts the car onto fresh tyres).

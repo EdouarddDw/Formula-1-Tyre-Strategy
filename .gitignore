@@ -236,4 +236,5 @@ catboost_info/
 !results/results.csv
 
 # Stop tracking VS Code settings
-.vscode/
+.vscode/.Rhistory
+results/oof/

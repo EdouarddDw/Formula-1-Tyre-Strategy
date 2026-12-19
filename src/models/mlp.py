@@ -25,7 +25,11 @@ from sklearn.neural_network import MLPClassifier
 
 from src.config import CLASSES, SEED
 from src.models.common import (
+    BASE_NUMERIC,
     SMOOTH_CATEGORICAL,
+    SMOOTH_NUMERIC,
+    SMOOTH_SLOPES,
+    SMOOTH_SPLINES,
     align_proba,
     apply_temp_bias,
     build_smooth_design,
@@ -34,6 +38,7 @@ from src.models.common import (
     fit_temp_bias,
     select_training_window,
 )
+from src.models.logreg import IDENTITY_CATEGORICAL, OLD_SLOPES, OLD_SPLINES
 
 
 class BaggedMLP(ClassifierMixin, BaseEstimator):
@@ -62,6 +67,10 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         Number of inner race-grouped folds used both for race-bagging and OOF calibration.
     cat_cols : tuple of str, default=SMOOTH_CATEGORICAL
         Categorical columns one-hot encoded into the input vector.
+    feature_set : {"full", "base"}, default="full"
+        "full" = the current SMOOTH_* design. "base" = the numeric design of
+        LogReg(feature_set="base", design="old") (BASE_NUMERIC, OLD_SLOPES, OLD_SPLINES, pitted_x_*,
+        no regime block). Unlike that LogReg, circuit_id / year_cat / team are also dropped.
     """
 
     def __init__(
@@ -78,6 +87,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         calibrate: bool = True,
         cal_folds: int = 5,
         cat_cols: tuple[str, ...] = SMOOTH_CATEGORICAL,
+        feature_set: str = "full",
     ):
         self.hidden_layer_sizes = hidden_layer_sizes
         self.activation = activation
@@ -91,6 +101,24 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         self.calibrate = calibrate
         self.cal_folds = cal_folds
         self.cat_cols = cat_cols
+        self.feature_set = feature_set
+
+    def _cat_cols(self) -> tuple[str, ...]:
+        if self.feature_set == "base":
+            return tuple(c for c in self.cat_cols if c not in IDENTITY_CATEGORICAL)
+        return tuple(self.cat_cols)
+
+    def _design(self, X: pd.DataFrame) -> pd.DataFrame:
+        if self.feature_set not in ("full", "base"):
+            raise ValueError(f"feature_set must be 'full' or 'base', got {self.feature_set!r}")
+        base = self.feature_set == "base"
+        return build_smooth_design(
+            X,
+            cat_cols=self._cat_cols(),
+            numeric=BASE_NUMERIC if base else SMOOTH_NUMERIC,
+            slopes=OLD_SLOPES if base else SMOOTH_SLOPES,
+            regime_interactions=not base,
+        )
 
     def _fit_one(self, X_tr: np.ndarray, y_tr: np.ndarray, w_tr: np.ndarray, seed: int):
         # Why full-batch L-BFGS instead of Adam + early_stopping=True?
@@ -125,7 +153,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         win, y_idx, weights = select_training_window(
             X, y, fit_on="window", out_lo=self.out_lo, out_hi=self.out_hi, out_w=self.out_w
         )
-        D = build_smooth_design(win, cat_cols=tuple(self.cat_cols))
+        D = self._design(win)
         groups = win["race_id"].to_numpy()
 
         n_splits = min(self.cal_folds, pd.Series(groups).nunique())
@@ -139,7 +167,10 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         # weight-init randomness and single-race variance at zero extra training cost.
         for k, (tr_i, va_i) in enumerate(gkf.split(D, y_idx, groups=groups)):
             ct = build_smooth_preprocessor(
-                list(D.columns), cat_cols=tuple(self.cat_cols), n_knots=self.n_knots
+                list(D.columns),
+                cat_cols=self._cat_cols(),
+                spline_cols=OLD_SPLINES if self.feature_set == "base" else SMOOTH_SPLINES,
+                n_knots=self.n_knots,
             )
             X_tr = ct.fit_transform(D.iloc[tr_i])
             X_va = ct.transform(D.iloc[va_i])
@@ -169,7 +200,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
-        D = build_smooth_design(X, cat_cols=tuple(self.cat_cols))
+        D = self._design(X)
         # Cache dense transformed matrices per fold preprocessor (shared across n_seeds members).
         cache: dict[int, np.ndarray] = {}
         preds = []

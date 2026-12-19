@@ -10,7 +10,7 @@ from src.models.mlp import BaggedMLP
 from src.models.xgboost_model import XGBoostModel
 from src.models.random_forest import RandomForest
 from src.models.res_catboost import ResidualCatBoost
-from src.models.robust import RobustTwoStage
+from src.models.robust import RobustTwoStage, WeatherTable
 
 MODELS = {
     "prior": PriorBaseline,
@@ -22,6 +22,7 @@ MODELS = {
     "res_catboost": ResidualCatBoost,
     "ensemble": BlendEnsemble,
     "robust": RobustTwoStage,
+    "weather_table": WeatherTable,
 }
 
 
