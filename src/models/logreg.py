@@ -15,6 +15,11 @@ and leave-circuit-out CV:
   GroupKFold on race_id (zero validation leakage).
 - Missing values are median-imputed without a missingness flag (*_Lplus14 missingness marks
   the final 14 laps of a race in train only).
+
+The points above describe the defaults (race CV 0.9437, Kaggle 1.1548). The final submission
+uses the simpler "old" configuration, which transfers better (race CV 1.0148, Kaggle 1.1017):
+feature_set="base", design="old", out_lo=out_hi=None, calib_rows="all", C=0.03
+(weight 0.5 in scripts/make_final.py).
 """
 
 from __future__ import annotations
@@ -188,6 +193,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         return D
 
     def _fit_one(self, D: pd.DataFrame, y_idx: np.ndarray, weights: np.ndarray, extra: np.ndarray | None = None):
+        """Fit preprocessor + logistic regression on one set of rows."""
         extra = np.zeros(len(D), dtype=bool) if extra is None else extra
         # Median-impute + standardise numerics, OHE categoricals, and expand key nonlinear
         # curves with quadratic B-splines (n_knots=5 was the clean CV optimum; 6+ overfit).
@@ -224,6 +230,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         return oof_p
 
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
 
         # 1. Select the extended weighted training window [0.15, 0.65] (out_w=0.30 outside
@@ -298,6 +305,7 @@ class LogReg(ClassifierMixin, BaseEstimator):
         return align_proba(self.pipe_, D)
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         p = self.predict_proba_uncalibrated(X)
         # Apply inner-CV temperature + bias scaling to correct residual sharpness/prior drift.
         if self.calibrate:

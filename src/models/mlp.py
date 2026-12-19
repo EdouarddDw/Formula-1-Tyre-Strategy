@@ -10,6 +10,9 @@ Key design choices for small-N (~76 training races/fold) tabular multiclass log 
 - Trains a 5-fold race-grouped ensemble (each fold leaves 20% of races out) x `n_seeds` random
   initialisations, averaging all models at inference time while calibrating temperature + bias
   strictly on their out-of-fold predictions inside [CUT_FRAC_MIN, CUT_FRAC_MAX].
+
+The final submission uses feature_set="base", i.e. the old LogReg design without circuit / team /
+season columns (weight 0.2 in scripts/make_final.py; race CV 1.0380, circuit CV 1.0648).
 """
 
 from __future__ import annotations
@@ -127,6 +130,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         )
 
     def _fit_one(self, X_tr: np.ndarray, y_tr: np.ndarray, w_tr: np.ndarray, seed: int):
+        """Fit one network (one seed) on preprocessed inputs."""
         # Why full-batch L-BFGS instead of Adam + early_stopping=True?
         # 1) sklearn's early_stopping=True uses a random row split, which leaks correlated laps
         #    of the same car/race between train and validation.
@@ -151,6 +155,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         return mlp
 
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
 
         # 1. Select the official [0.30, 0.50] cut window by default: this gave BaggedMLP its
@@ -208,6 +213,7 @@ class BaggedMLP(ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         D = self._design(X)
         # Cache dense transformed matrices per fold preprocessor (shared across n_seeds members).
         cache: dict[int, np.ndarray] = {}

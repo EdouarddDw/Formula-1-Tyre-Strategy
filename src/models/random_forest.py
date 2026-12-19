@@ -99,6 +99,7 @@ class RandomForest(ClassifierMixin, BaseEstimator):
         self.n_jobs = n_jobs
 
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
 
         # 1. Build the training window with per-car unit weights (each driver-race sums to 1).
@@ -183,6 +184,7 @@ class RandomForest(ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         D = build_tree_design(X, cat_cols=TREE_CATEGORICAL)
         Xt = self.ct_.transform(D)
         # Average probabilities across all race-subsampled forests, then apply OOB calibration.

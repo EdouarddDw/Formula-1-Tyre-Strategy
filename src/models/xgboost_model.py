@@ -15,6 +15,9 @@ hurt the leaderboard. This model is therefore deliberately rigid:
 - Optional seed bagging (n_bags > 1): the whole procedure is repeated with seeds SEED + i and
   the probabilities are averaged before the (single) temperature is fitted.
 - No numeric imputation: XGBoost routes NaNs natively.
+
+Used in the final submission with max_depth=3, n_bags=5 (weight 0.3 in scripts/make_final.py;
+race CV 1.0684, circuit CV 1.1071).
 """
 
 from __future__ import annotations
@@ -65,6 +68,7 @@ class _Booster:
 
 
 def _temperature(p: np.ndarray, T: float) -> np.ndarray:
+    """Temperature scaling of probabilities: softmax(log(p) / T)."""
     return softmax(np.log(np.clip(p, 1e-7, 1.0)) / T, axis=1)
 
 
@@ -172,6 +176,7 @@ class XGBoostModel(ClassifierMixin, BaseEstimator):
 
     # ------------------------------------------------------------------- fit
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         if self.n_bags < 1:
             raise ValueError(f"n_bags must be >= 1, got {self.n_bags!r}")
         self.classes_ = np.asarray(CLASSES)

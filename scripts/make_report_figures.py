@@ -66,6 +66,7 @@ plt.rcParams.update({
 
 
 def save(fig, name: str) -> None:
+    """Save a figure to report/figures/<name>.png and close it."""
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     path = FIG_DIR / f"{name}.png"
     fig.savefig(path, dpi=300, bbox_inches="tight", facecolor="white")
@@ -102,6 +103,7 @@ def stacked_shares(ax, df: pd.DataFrame, by: str, order=None, labels=None, n_rac
 
 
 def class_legend(fig, **kw):
+    """Shared legend with the five class colours."""
     handles = [Patch(color=CLASS_COLORS[c], label=c) for c in CLASSES]
     fig.legend(handles=handles, ncol=5, frameon=False, **kw)
 
@@ -112,6 +114,7 @@ def class_legend(fig, **kw):
 
 
 def eda_data():
+    """(train, labelled laps, simulated cut rows, test, sample); stops if the class shares drift from the README."""
     train, test, sub = load_data()
     train = add_next_compound(train, name=TARGET)
     labelled = train[train[TARGET].notna()].copy()
@@ -129,6 +132,7 @@ def eda_data():
 
 
 def fig01_class_shares(labelled, cut):
+    """Class shares over all laps vs at the simulated cut."""
     s_all, s_cut = class_shares(labelled[TARGET]), class_shares(cut[TARGET])
     fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 2.6), sharey=True)
     ymax = 5 * np.ceil(max(s_all.max(), s_cut.max()) / 5) + 5
@@ -152,6 +156,7 @@ def fig01_class_shares(labelled, cut):
 
 
 def fig02_lap_coverage(train, test, sub):
+    """Laps covered by train and test, and the last visible lap of the test cars."""
     last = test.sort_values("lap_number").groupby(["race_id", "driver_code"]).tail(1)
     last = last[make_id(last).isin(sub["id"])]
     assert len(last) == len(sub)
@@ -172,6 +177,7 @@ def fig02_lap_coverage(train, test, sub):
 
 
 def fig03_race_progress(labelled):
+    """Class shares by race progress."""
     edges = np.round(np.arange(0, 1.0001, 0.05), 2)
     prog = (labelled["lap_number"] / labelled["scheduled_laps"]).clip(upper=1.0)
     d = labelled.assign(bin=pd.cut(prog, edges, include_lowest=True, labels=False))
@@ -199,6 +205,7 @@ def fig03_race_progress(labelled):
 
 
 def fig04_compound_and_stint(cut):
+    """Class shares by current compound and by stint, at the cut."""
     comp = cut["compound"].astype(object).fillna("UNKNOWN")
     order = [c for c in ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET", "UNKNOWN"] if (comp == c).any()]
     d = cut.assign(cur=comp, stint_g=cut["stint"].clip(upper=4).astype(int))
@@ -233,6 +240,7 @@ def fig04_compound_and_stint(cut):
 
 
 def fig05_rainfall(cut):
+    """Class shares by rain now and rain 14 laps ahead, at the cut."""
     def lab(s):
         s = s.astype("boolean")
         return s.map({True: "rain", False: "dry"}).astype(object).fillna("missing")
@@ -254,6 +262,7 @@ def fig05_rainfall(cut):
 
 
 def run_eda():
+    """Draw figures 01-05 and print their numbers."""
     train, labelled, cut, test, sub = eda_data()
     s_all, s_cut = fig01_class_shares(labelled, cut)
     print("\n01 shares (%):\n", pd.DataFrame({"all laps": s_all, "cut": s_cut}).round(1).to_string())
@@ -309,6 +318,7 @@ def model_data():
 
 
 def cache_file(name: str) -> Path:
+    """Cache file in report/.cache/, named after the current data and source code."""
     from scripts.blend_check import inputs_fingerprint
 
     return CACHE_DIR / f"{name}_{inputs_fingerprint()[:16]}.pkl"
@@ -347,6 +357,7 @@ def get_oof(name: str, folds, refit: bool) -> dict:
 
 
 def compare_with_results(oof: dict) -> pd.DataFrame:
+    """Re-run CV scores next to the latest matching default-parameter rows of results.csv."""
     r = pd.read_csv(ROOT / "results" / "results.csv", dtype={"params": str})
     r = r[(r["params"] == "{}") & (r["cv"] == "race") & (r["folds"] == 5) & (r["n_cuts"] == 5)
           & (r["mode"] == "laps")]
@@ -361,6 +372,7 @@ def compare_with_results(oof: dict) -> pd.DataFrame:
 
 
 def fig06_model_comparison(oof: dict, table: pd.DataFrame):
+    """Fold losses and their mean, per model."""
     order = table["rerun"].sort_values(ascending=False).index  # best at the top
     fig, ax = plt.subplots(figsize=(WIDTH, 3.0))
     for i, name in enumerate(order):
@@ -382,6 +394,7 @@ def fig06_model_comparison(oof: dict, table: pd.DataFrame):
 
 
 def fig07_confusion(oof: dict, names=("res_catboost", "logreg")):
+    """Row-normalised confusion matrices of two models."""
     from src.metrics import confusion_matrix
 
     fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.1))
@@ -409,6 +422,7 @@ def fig07_confusion(oof: dict, names=("res_catboost", "logreg")):
 
 
 def reliability(y, p, k, n_bins=10):
+    """Quantile-binned reliability curve of class index k."""
     from src.metrics import clip_and_normalise
 
     p = clip_and_normalise(p)
@@ -418,6 +432,7 @@ def reliability(y, p, k, n_bins=10):
 
 
 def fig08_calibration(oof: dict, names=("res_catboost", "logreg")):
+    """One-vs-rest reliability curves of two models."""
     fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.3), sharey=True)
     out = {}
     for ax, name in zip(axes, names):
@@ -440,6 +455,7 @@ def fig08_calibration(oof: dict, names=("res_catboost", "logreg")):
 
 
 def error_table(res: dict, folds) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Mean log loss, rows, races and share of the loss, by true class and by weather regime."""
     from src.models.robust import REGIMES, weather_regime
 
     y = np.concatenate(res["y"])
@@ -461,6 +477,7 @@ def error_table(res: dict, folds) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def fig09_error_analysis(res: dict, folds):
+    """Where the out-of-fold loss comes from, by class and by weather regime."""
     by_class, by_regime = error_table(res, folds)
     fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.0), sharey=True,
                              gridspec_kw={"width_ratios": [len(by_class), len(by_regime)]})
@@ -517,6 +534,7 @@ class ReadTracker:
 
 
 def permute(X: pd.DataFrame, cols, perm) -> pd.DataFrame:
+    """Copy of X with the given columns permuted together (same row order for all of them)."""
     Xp = X.copy()
     for c in cols:
         Xp[c] = X[c].iloc[perm].to_numpy()
@@ -583,6 +601,7 @@ def permutation_importance(res: dict, folds, groups: dict) -> pd.DataFrame:
 
 
 def fig10_feature_importance(imp: pd.DataFrame, groups: dict):
+    """Grouped permutation importance of res_catboost."""
     mean = imp.groupby("group")["increase"].mean().sort_values()
     fig, ax = plt.subplots(figsize=(WIDTH, 3.3))
     y = np.arange(len(mean))
@@ -605,6 +624,7 @@ def fig10_feature_importance(imp: pd.DataFrame, groups: dict):
 
 
 def run_models(refit: bool = False):
+    """Draw figures 06-10 and print their numbers."""
     outputs, folds = model_data()
     oof = {name: get_oof(name, folds, refit) for name in MODEL_NAMES}
     table = compare_with_results(oof)
@@ -678,6 +698,7 @@ def binned(x: pd.Series, hit: np.ndarray, pred: np.ndarray, race: pd.Series) -> 
 
 
 def fig14_decision_patterns(ev: pd.DataFrame, p: np.ndarray):
+    """Observed shares vs mean blend predictions for two strategy rules."""
     y = ev[TARGET].to_numpy(dtype=object)
     k_none, k_hard = CLASSES.index("NONE"), CLASSES.index("HARD")
     fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.0))
@@ -809,6 +830,7 @@ def fig15_learning_curve(lc: pd.DataFrame):
 
 
 def run_story(refit: bool = False):
+    """Draw figures 14-15 and print their numbers."""
     folds, ev, p, fp = story_data(refit)
     for name, t in fig14_decision_patterns(ev, p).items():
         rho = t["x"].corr(t["observed"], method="spearman")
@@ -823,6 +845,7 @@ def run_story(refit: bool = False):
 
 
 def main():
+    """Command line: draw the requested group of figures (default: all)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", choices=["eda", "models", "story"], default=None)
     ap.add_argument("--refit", action="store_true", help="ignore cached OOF predictions and models")

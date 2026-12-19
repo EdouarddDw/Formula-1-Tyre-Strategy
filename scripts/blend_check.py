@@ -64,6 +64,7 @@ def inputs_fingerprint() -> str:
 
 def oof_path(model: str, params: dict, cv: str, folds: int, n_cuts: int, fingerprint: str,
              test_laps: bool = False) -> Path:
+    """Cache file of one model's OOF probabilities; its name hashes everything they depend on."""
     key = [model, params, cv, folds, n_cuts, SEED, DEFAULT_MODE, fingerprint] + ["test_laps"] * test_laps
     key = json.dumps(key, sort_keys=True)
     return OOF_DIR / f"{model}_{hashlib.sha256(key.encode()).hexdigest()[:16]}.npy"
@@ -228,6 +229,7 @@ def run_grid(feats, specs, schemes, folds, n_cuts, fingerprint, test_laps=False,
 
 
 def main():
+    """Command line: parse the mode (grid, pair, temperature or regimes) and run it."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--models", nargs="+", metavar="MODEL", help="models to blend over the weight grid")
     ap.add_argument("--params", nargs="+", metavar="JSON", help="one JSON dict per model (default: all {})")

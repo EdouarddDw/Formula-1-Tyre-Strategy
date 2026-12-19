@@ -1,5 +1,12 @@
 """Deliberately simple, cautious two-stage logistic model built to generalise to the Kaggle test.
 
+Experimental, not used in the final submission. Log loss (race / circuit / chrono CV):
+- robust, defaults: 1.0438 / 1.0942 / 1.0036
+- robust, best swept configuration (C1=1, lam=0.1, floor=0.02, five extra_groups):
+  1.0217 / 1.0547 / 0.9592
+- weather_table: 1.2917 / 1.3412 / not run
+weather_regime and REGIMES are also used by the diagnostic scripts.
+
 Motivation (results/shift_check.txt): CV ~0.93 vs Kaggle 1.13-1.18 is not explained by
 covariate shift (adversarial AUC ~0.45-0.46) but by losses in rare regimes: wet and drying
 races (rain now, dry at L+14) are a few training races. So this model trades race-CV score
@@ -101,6 +108,7 @@ def compound_class(X: pd.DataFrame) -> np.ndarray:
 
 
 def _table_cells(X: pd.DataFrame) -> pd.Series:
+    """Table key of each row: weather regime | current compound class."""
     return pd.Series(weather_regime(X)) + "|" + compound_class(X)
 
 
@@ -130,6 +138,8 @@ def predict_weather_table(table: dict[str, np.ndarray], prior: np.ndarray, X: pd
 class WeatherTable(ClassifierMixin, BaseEstimator):
     """The weather-aware transition table of RobustTwoStage as a model of its own.
 
+    Experimental, not used in the final submission (race CV 1.2917, circuit CV 1.3412).
+
     Same training rows / weights and table_alpha defaults as RobustTwoStage; no calibration
     (smoothed frequencies) and no floor (the smoothing already keeps every class above 0).
     """
@@ -151,6 +161,7 @@ class WeatherTable(ClassifierMixin, BaseEstimator):
         self.n_cuts = n_cuts
 
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
         win, y_idx, w = select_training_window(
             X, y, fit_on=self.fit_on, out_lo=self.out_lo, out_hi=self.out_hi,
@@ -160,11 +171,14 @@ class WeatherTable(ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         return predict_weather_table(self.table_, self.prior_, X)
 
 
 class RobustTwoStage(ClassifierMixin, BaseEstimator):
     """Two-stage L2 logistic + weather-aware transition-table shrinkage + temperature + floor.
+
+    Experimental, not used in the final submission (defaults: race CV 1.0438, circuit CV 1.0942).
 
     Parameters
     ----------
@@ -249,6 +263,7 @@ class RobustTwoStage(ClassifierMixin, BaseEstimator):
         return {"s1": s1, "s2": s2, "table": table, "prior": prior}
 
     def _predict_core(self, core: dict, D: pd.DataFrame, X: pd.DataFrame) -> np.ndarray:
+        """P(stop) x P(compound | stop), mixed with the transition table (uncalibrated)."""
         p_stop = core["s1"].predict_proba(D)[:, list(core["s1"].classes_).index(1)]
         p2 = np.zeros((len(D), len(STOP_CLASSES)))
         p2[:, core["s2"].classes_.astype(int)] = core["s2"].predict_proba(D)  # absent class -> 0
@@ -269,6 +284,7 @@ class RobustTwoStage(ClassifierMixin, BaseEstimator):
 
     # ------------------------------------------------------------------ sklearn API
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
         win, y_idx, w = select_training_window(
             X, y, fit_on=self.fit_on, out_lo=self.out_lo, out_hi=self.out_hi,
@@ -303,6 +319,7 @@ class RobustTwoStage(ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         X = X.reset_index(drop=True)
         p = self._predict_core(self.core_, self._design(X), X)
         return self._floor(self._temper(p, self.temperature_))
