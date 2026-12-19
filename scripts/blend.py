@@ -16,7 +16,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from predict import check_submission  # noqa: E402
+from predict import to_submission  # noqa: E402
 from src.config import CLASSES, ID_COL  # noqa: E402
 from src.data import load_sample_submission  # noqa: E402
 from src.metrics import clip_and_normalise  # noqa: E402
@@ -45,7 +45,17 @@ def read_probs(path: Path, ids: list[str]) -> np.ndarray:
     return p
 
 
+def blend(probs: list[np.ndarray], weights, temperature: float = 1.0) -> np.ndarray:
+    """Weighted arithmetic average (weights summing to 1), optional temperature, then clipped."""
+    p = sum(wi * pi for wi, pi in zip(weights, probs))
+    if temperature != 1.0:
+        p = p ** (1.0 / temperature)
+        p = p / p.sum(axis=1, keepdims=True)
+    return clip_and_normalise(p)
+
+
 def main():
+    """Command line: read the submission files, blend them and write the result."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--files", type=Path, nargs="+", required=True)
     ap.add_argument("--weights", type=float, nargs="+", required=True, help="one per file, normalised to sum to 1")
@@ -67,14 +77,7 @@ def main():
     sample = load_sample_submission()
     # Checking every file against sample_submission also makes them identical to each other.
     ids = sample[ID_COL].tolist()
-    p = sum(wi * read_probs(f, ids) for wi, f in zip(w, args.files))
-    if args.temperature != 1.0:
-        p = p ** (1.0 / args.temperature)
-        p = p / p.sum(axis=1, keepdims=True)
-
-    sub = pd.DataFrame(clip_and_normalise(p), columns=CLASSES)
-    sub.insert(0, ID_COL, ids)
-    check_submission(sub, sample)
+    sub = to_submission(blend([read_probs(f, ids) for f in args.files], w, args.temperature), sample)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     sub.to_csv(args.out, index=False)
 

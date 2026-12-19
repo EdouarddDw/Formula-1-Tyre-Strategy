@@ -43,7 +43,40 @@ def check_submission(sub: pd.DataFrame, sample: pd.DataFrame) -> None:
     assert np.allclose(p.sum(axis=1), 1.0, atol=1e-6), "rows do not sum to 1"
 
 
+def load_fit_data(test_laps: bool = False) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """(train, X, sample): known-target laps to fit on, the rows to predict, sample_submission.
+
+    test_laps=True appends the labelled pre-cut laps of the test races to train (EXTRA_COL = 1).
+    """
+    train, test, sample = load_data()
+    extra = labelled_visible_laps(test) if test_laps else None
+    train, test = build_features(train), build_features(test)  # before the last-lap selection
+    train = add_next_compound(train, name=TARGET)
+    train = train[train[TARGET].notna()].reset_index(drop=True)
+    if extra is not None:
+        assert not set(extra["race_id"]) & set(train["race_id"]) and not (extra[TARGET] == "NONE").any()
+        train = pd.concat([train.assign(**{EXTRA_COL: 0}), extra], ignore_index=True)
+        print(f"{len(extra)} extra rows, {extra.groupby(DRIVER_KEYS).ngroups} cars, {extra['race_id'].nunique()} "
+              f"test races: {extra[TARGET].value_counts().to_dict()}")
+    return train, last_test_laps(test, sample[ID_COL]), sample
+
+
+def fit_predict(name: str, params: dict, train: pd.DataFrame, X: pd.DataFrame) -> np.ndarray:
+    """Fit a registered model on train; clipped, normalised probabilities for X in CLASSES order."""
+    model = build(name, **params).fit(train, train[TARGET])
+    return clip_and_normalise(model.predict_proba(X))
+
+
+def to_submission(p: np.ndarray, sample: pd.DataFrame) -> pd.DataFrame:
+    """Probabilities (rows in sample order) as a checked submission table."""
+    sub = pd.DataFrame(p, columns=CLASSES)
+    sub.insert(0, ID_COL, sample[ID_COL].to_numpy())
+    check_submission(sub, sample)
+    return sub
+
+
 def main():
+    """Command line: fit one model and write its submission file."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
     ap.add_argument("--params", default="{}", help="JSON dict of model parameters")
@@ -55,23 +88,8 @@ def main():
     if args.test_laps != (params.get("extra_weight", 0) > 0):
         ap.error("--test-laps and an extra_weight > 0 in --params go together")
 
-    train, test, sample = load_data()
-    extra = labelled_visible_laps(test) if args.test_laps else None
-    train, test = build_features(train), build_features(test)  # before the last-lap selection
-    train = add_next_compound(train, name=TARGET)
-    train = train[train[TARGET].notna()].reset_index(drop=True)
-    if extra is not None:
-        assert not set(extra["race_id"]) & set(train["race_id"]) and not (extra[TARGET] == "NONE").any()
-        train = pd.concat([train.assign(**{EXTRA_COL: 0}), extra], ignore_index=True)
-        print(f"{len(extra)} extra rows, {extra.groupby(DRIVER_KEYS).ngroups} cars, {extra['race_id'].nunique()} "
-              f"test races: {extra[TARGET].value_counts().to_dict()}")
-    model = build(args.model, **params).fit(train, train[TARGET])
-
-    X = last_test_laps(test, sample[ID_COL])
-    p = clip_and_normalise(model.predict_proba(X))
-    sub = pd.DataFrame(p, columns=CLASSES)
-    sub.insert(0, ID_COL, sample[ID_COL].to_numpy())
-    check_submission(sub, sample)
+    train, X, sample = load_fit_data(args.test_laps)
+    sub = to_submission(fit_predict(args.model, params, train, X), sample)
 
     stem = f"{args.model}_{args.tag}" if args.tag else args.model
     path = SUBMISSIONS_DIR / f"{stem}_{date.today().isoformat()}.csv"
