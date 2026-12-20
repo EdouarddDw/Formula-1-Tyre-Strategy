@@ -58,6 +58,7 @@ M3 laptop. It also prints the largest difference to the committed `submissions/f
 │   ├── blend_check.py          choose blend weights on out-of-fold predictions
 │   ├── make_report_figures.py  figures of the report
 │   ├── make_report_tables.py   tables of the report
+│   ├── make_blend_diagnostics.py  diagnostic figures and numbers of the 3-way blend
 │   ├── shift_check.py          train/test shift diagnostics
 │   └── regime_breakdown.py     loss per weather regime
 ├── notebooks/EDA.ipynb         exploratory data analysis
