@@ -1,5 +1,7 @@
 """Shared window selection, inner-CV calibration, and design-matrix helpers for models.
 
+Imported by the model modules only; not a model itself.
+
 Keeping these utilities in one place avoids copy-paste drift across LogReg, BaggedMLP,
 RandomForest, ResidualCatBoost, and BlendEnsemble while enforcing the same anti-leakage rules:
 - Training windows weight every driver-race equally (sum of weights = 1 per car-race).

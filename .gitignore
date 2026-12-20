@@ -234,6 +234,8 @@ catboost_info/
 
 # Run log is shared (overrides *.csv above)
 !results/results.csv
+# Final Kaggle submission (scripts/make_final.py)
+!submissions/final_submission.csv
 # Report tables (CSV twins of report/tables/*.tex)
 !report/tables/*.csv
 

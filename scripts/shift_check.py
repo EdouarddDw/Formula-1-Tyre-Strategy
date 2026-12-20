@@ -63,15 +63,18 @@ class Tee:
 
 
 def header(title):
+    """Print a section title."""
     print(f"\n{'=' * 90}\n{title}\n{'=' * 90}")
 
 
 def per_row_ll(y, p):
+    """Log loss of each row (p columns in CLASSES order)."""
     idx = pd.Index(CLASSES).get_indexer(y)
     return -np.log(p[np.arange(len(y)), idx])
 
 
 def pct(x):
+    """Format a share as a percentage."""
     return f"{100 * x:5.1f}%"
 
 
@@ -104,6 +107,7 @@ def race_wet_flags(vis):
 
 # ---------------------------------------------------------------------------------- section 1
 def section_circuits(train, test_rows, train_feat):
+    """Unseen test circuits and the logreg circuit-CV breakdown; returns (eval rows, unseen share)."""
     header("1. CIRCUITS")
     tr_c = set(train["circuit_id"])
     n = len(test_rows)
@@ -168,6 +172,7 @@ def section_circuits(train, test_rows, train_feat):
 
 # ---------------------------------------------------------------------------------- section 2
 def section_wet(test_rows, test_feat, tc, tc_wet):
+    """Rain and wet-tyre shares, test vs simulated cuts; returns (test race flags, share table)."""
     header("2. WET CONDITIONS")
     rows = {}
     for name, d in [("TEST", test_rows), ("TRAIN-CUT", tc)]:
@@ -212,6 +217,7 @@ def section_wet(test_rows, test_feat, tc, tc_wet):
 
 # ---------------------------------------------------------------------------------- section 3
 def section_general(test_rows, tc):
+    """Distribution shift of race progress, tyre life, position, year, stint and compound."""
     header("3. GENERAL SHIFT")
     qs = [0.05, 0.25, 0.5, 0.75, 0.95]
     for col in ["race_progress", "lap_number", "laps_remaining", "eff_tyre_life", "position"]:
@@ -234,6 +240,7 @@ def section_general(test_rows, tc):
 
 # ---------------------------------------------------------------------------------- section 4
 def design(name, X):
+    """(design matrix, unfitted preprocessor) of the "smooth" or "tree" features without identifiers."""
     if name == "smooth":
         D = build_smooth_design(X, cat_cols=CAT_NO_IDS)
         cols = [c for c in D.columns if c not in ID_LIKE]
@@ -244,6 +251,7 @@ def design(name, X):
 
 
 def adversarial(test_rows, tc):
+    """Classifiers separating test rows from simulated cuts; AUC near 0.5 means little shift."""
     header("4. ADVERSARIAL VALIDATION (TRAIN-CUT = 0, TEST = 1)")
     X = pd.concat([tc.drop(columns=[TARGET, "known_target"]), test_rows], ignore_index=True)
     y = np.r_[np.zeros(len(tc)), np.ones(len(test_rows))]
@@ -308,6 +316,7 @@ def adversarial(test_rows, tc):
 
 # ---------------------------------------------------------------------------------- main
 def main():
+    """Run all sections and save the printed output to results/shift_check.txt."""
     tee = Tee(sys.stdout)
     sys.stdout = tee
     try:

@@ -58,6 +58,7 @@ class BlendEnsemble(ClassifierMixin, BaseEstimator):
         self.mlp_seeds = mlp_seeds
 
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
 
         # Normalise fixed family weights defensively so custom --params always sum to 1.0.
@@ -97,6 +98,7 @@ class BlendEnsemble(ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         # Linear (arithmetic) probability pooling is gentler on rare WET_OR_INTER misses than
         # geometric/logit pooling (where a single model's near-zero probability can veto others).
         p = np.zeros((len(X), len(CLASSES)), dtype=float)

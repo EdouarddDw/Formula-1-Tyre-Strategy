@@ -203,6 +203,7 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         return self
 
     def fit(self, X: pd.DataFrame, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         # Standalone entry point: fit Stage-1 wide LogReg first, then Stage-2 residual trees.
         lr = LogReg(
             C=self.lr_C,
@@ -216,6 +217,7 @@ class ResidualCatBoost(ClassifierMixin, BaseEstimator):
         return self.fit_with_backbone(lr)
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         # At inference time, Stage-1 full-fold LogReg provides the raw baseline logits,
         # and each of the 5 race-bagged CatBoost models adds its nonlinear residual delta.
         # Match the raw-probability convention used for CatBoost's cross-fitted training baselines.

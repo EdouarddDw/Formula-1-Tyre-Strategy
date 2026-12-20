@@ -1,4 +1,7 @@
-"""Official metric (multi-class log loss) and diagnostics. Class order = config.CLASSES."""
+"""Official metric (multi-class log loss) and diagnostics. Class order = config.CLASSES.
+
+Used by evaluate.py (scores, plots), predict.py and scripts/blend.py (clip_and_normalise).
+"""
 
 import numpy as np
 import pandas as pd

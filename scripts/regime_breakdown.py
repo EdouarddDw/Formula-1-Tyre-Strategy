@@ -27,6 +27,7 @@ from src.validation import DEFAULT_MODE, DEFAULT_N_CUTS, SCHEMES, get_folds
 
 
 def oof_rows(feat, model, params, scheme):
+    """One row per out-of-fold eval row: fold, weather regime, true class, log loss, P(WET_OR_INTER)."""
     out = []
     for k, (tr_df, ev_df) in enumerate(get_folds(feat, N_FOLDS, SEED, DEFAULT_MODE, DEFAULT_N_CUTS, scheme)):
         p = clip_and_normalise(build(model, **params).fit(tr_df, tr_df[TARGET]).predict_proba(ev_df))
@@ -39,6 +40,7 @@ def oof_rows(feat, model, params, scheme):
 
 
 def main():
+    """Command line: print (and optionally save) the loss per regime for each CV scheme."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="robust")
     ap.add_argument("--params", default="{}")

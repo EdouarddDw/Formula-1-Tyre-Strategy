@@ -43,6 +43,7 @@ def git_commit() -> str:
 
 
 def main():
+    """Command line: cross-validate one model, print the scores and log them to results.csv."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
     ap.add_argument("--params", default="{}", help="JSON dict of model parameters")

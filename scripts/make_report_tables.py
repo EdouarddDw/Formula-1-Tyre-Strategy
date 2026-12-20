@@ -99,6 +99,7 @@ SELECTED = "blend3"
 
 
 def cache_path(key: str, scheme: str, fp: str) -> Path:
+    """Cache file of one component's out-of-fold predictions under one CV scheme."""
     model, params = COMPONENTS[key]
     h = hashlib.sha256(json.dumps([model, params, scheme, N_FOLDS, DEFAULT_N_CUTS, SEED, DEFAULT_MODE],
                                   sort_keys=True).encode()).hexdigest()[:12]
@@ -149,6 +150,7 @@ def blend(oof: dict, weights: dict) -> dict:
 
 
 def summarise(res: dict) -> dict:
+    """Mean and SD of the fold log losses, pooled accuracy and macro F1 (NaN if the fit failed)."""
     if "failed" in res:
         return dict.fromkeys(["mean", "sd", "accuracy", "macro_f1"], np.nan)
     ll = res["fold_ll"]
@@ -159,6 +161,7 @@ def summarise(res: dict) -> dict:
 
 
 def uniform(folds_y: list) -> dict:
+    """Same summary for the uniform prediction (1/5 per class)."""
     ll = [log_loss(y, np.full((len(y), len(CLASSES)), 1 / len(CLASSES))) for y in folds_y]
     return {"mean": float(np.mean(ll)), "sd": float(np.std(ll, ddof=1)), "accuracy": np.nan, "macro_f1": np.nan}
 
@@ -169,14 +172,17 @@ def uniform(folds_y: list) -> dict:
 
 
 def fmt(v, nd=3) -> str:
+    """Number with nd decimals, "--" if missing."""
     return "--" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.{nd}f}"
 
 
 def bold_if(s: str, best: bool) -> str:
+    """Wrap a table cell in \\textbf when it is the best of its column."""
     return rf"\textbf{{{s}}}" if best and s != "--" else s
 
 
 def comparison_latex(t: pd.DataFrame) -> str:
+    """LaTeX source of the model comparison table."""
     def best(col, how):
         r = t[col].round(3).dropna()
         target = (r.abs().min() if how == "absmin" else r.min() if how == "min" else r.max())
@@ -239,6 +245,7 @@ def comparison_latex(t: pd.DataFrame) -> str:
 
 
 def per_class_latex(t: pd.DataFrame) -> str:
+    """LaTeX source of the per-class table."""
     best = {c: t.loc[CLASSES, c].round(3).max() for c in ("precision", "recall", "f1")}
     lines = []
     for cls, r in t.iterrows():
@@ -277,6 +284,7 @@ def per_class_latex(t: pd.DataFrame) -> str:
 
 
 def per_class(res: dict) -> pd.DataFrame:
+    """Precision, recall, F1, rows and distinct races per true class, plus the macro average."""
     y, p = np.concatenate(res["y"]), np.vstack(res["p"])
     pred = np.asarray(CLASSES)[p.argmax(axis=1)]
     prec, rec, f1, n = precision_recall_fscore_support(y, pred, labels=CLASSES, zero_division=0)
@@ -289,6 +297,7 @@ def per_class(res: dict) -> pd.DataFrame:
 
 
 def main():
+    """Command line: score every model and blend, then write the LaTeX tables and CSV twins."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--refit", action="store_true", help="ignore cached out-of-fold predictions")
     args = ap.parse_args()

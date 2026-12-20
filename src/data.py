@@ -28,14 +28,17 @@ def get_data_dir() -> Path:
 
 
 def load_train() -> pd.DataFrame:
+    """Training laps: complete races, one row per car and lap."""
     return pd.read_parquet(get_data_dir() / "train_laps.parquet")
 
 
 def load_test() -> pd.DataFrame:
+    """Test laps: races visible up to the cut only, no target."""
     return pd.read_parquet(get_data_dir() / "test_laps.parquet")
 
 
 def load_sample_submission() -> pd.DataFrame:
+    """The ids to predict, in submission order, with default probabilities."""
     return pd.read_csv(get_data_dir() / "sample_submission.csv")
 
 

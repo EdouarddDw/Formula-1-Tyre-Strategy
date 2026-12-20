@@ -27,6 +27,7 @@ class _LapsWindowMixin:
 
 
 def _class_freq(y) -> np.ndarray:
+    """Class frequencies of y in CLASSES order."""
     freq = pd.Series(np.asarray(y, dtype=object)).value_counts(normalize=True)
     return freq.reindex(CLASSES, fill_value=0.0).to_numpy()
 
@@ -39,11 +40,13 @@ class PriorBaseline(_LapsWindowMixin, ClassifierMixin, BaseEstimator):
         self.n_cuts = n_cuts
 
     def fit(self, X, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
         self.prior_ = _class_freq(self._fit_rows(X, y)[TARGET])
         return self
 
     def predict_proba(self, X):
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         return np.tile(self.prior_, (len(X), 1))
 
 
@@ -64,6 +67,7 @@ class TransitionBaseline(_LapsWindowMixin, ClassifierMixin, BaseEstimator):
         return X["compound"].astype("string").fillna("UNKNOWN") + "|" + stint
 
     def fit(self, X, y):
+        """Fit on laps X (all columns) with next_compound labels y (no NA); returns self."""
         self.classes_ = np.array(CLASSES)
         df = self._fit_rows(X, y)
         self.prior_ = _class_freq(df[TARGET])
@@ -74,6 +78,7 @@ class TransitionBaseline(_LapsWindowMixin, ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X):
+        """Class probabilities, shape (len(X), 5), columns in config.CLASSES order."""
         p = self.table_.reindex(self._cell(X).to_numpy())
         p[p.isna().any(axis=1)] = self.prior_
         return p.to_numpy(dtype=float)
