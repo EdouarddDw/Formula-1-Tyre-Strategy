@@ -1,0 +1,5 @@
+8519 out-of-fold rows, 95 races, race CV
+best of the three parts of the 3-way blend, number of races: {'old_logreg': 39, 'bagged_xgb': 37, 'base_mlp': 19}
+3-way blend, SD of the log loss over random sets of 92 races: 0.043
+two-stage blend better than the 3-way blend in 81 races
+share of that gain from the five best races: 42% ['2024_12', '2021_16', '2024_08', '2018_04', '2024_22']
