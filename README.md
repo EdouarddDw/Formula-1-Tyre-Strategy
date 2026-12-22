@@ -7,7 +7,7 @@ the probability of the tyre it fits at its next pit stop: `SOFT`, `MEDIUM`, `HAR
 `WET_OR_INTER`, or `NONE` (no further stop). The metric is the multi-class log loss (lower is
 better; uniform guessing scores 1.609). Our final model averages the probabilities of three models:
 0.5 logistic regression + 0.3 XGBoost + 0.2 neural network. It scores **1.0819 on Kaggle**, and
-1.0140 ± 0.113 in cross-validation grouped by race, 1.0521 ± 0.153 grouped by circuit.
+1.0140 ± 0.112 in cross-validation grouped by race, 1.0521 ± 0.153 grouped by circuit.
 
 **Contents:** [Reproduce](#reproduce-the-final-submission) · [Layout](#repository-layout) ·
 [The task](#the-task) · [Pipeline](#how-the-pipeline-works) · [Validation](#validation) ·
@@ -29,6 +29,16 @@ The data is downloaded on the first run and cached. The command takes about 3 mi
 M3 laptop. It also prints the largest difference to the committed `submissions/final_submission.csv`
 (0 on our machine; another processor can give tiny rounding differences).
 
+Our last two submissions scored a bit better on Kaggle (1.0688 and 1.0686). `reproducibility.py`
+rebuilds these two and the final model, and compares each with the file we uploaded:
+
+```bash
+uv run python reproducibility.py         # writes submissions/reproduced_<name>.csv
+```
+
+Both use `result_status`, a column of the test set that is only known after the race. The final model
+does not use it.
+
 ## Repository layout
 
 ```
@@ -37,6 +47,8 @@ M3 laptop. It also prints the largest difference to the committed `submissions/f
 │   ├── data.py                 Kaggle download and loading
 │   ├── target.py               official target definition (from Kaggle, unchanged)
 │   ├── features.py             build_features(): features shared by all models
+│   ├── race_features.py        extra features of the last two submissions
+│   ├── late_blends.py          the last two submissions: look-ahead blend, two-stage blend
 │   ├── validation.py           simulated test cut and CV folds
 │   ├── metrics.py              official log loss, accuracy, confusion and calibration plots
 │   └── models/
@@ -50,6 +62,7 @@ M3 laptop. It also prints the largest difference to the committed `submissions/f
 │       ├── res_catboost.py     res_catboost
 │       ├── ensemble.py         ensemble
 │       └── robust.py           robust, weather_table (experimental)
+├── reproducibility.py          rebuild the final model and the last two submissions
 ├── evaluate.py                 cross-validate one model, log it to results/results.csv
 ├── predict.py                  fit one model on all training races, write a submission
 ├── scripts/
@@ -63,7 +76,7 @@ M3 laptop. It also prints the largest difference to the committed `submissions/f
 ├── notebooks/EDA.ipynb         exploratory data analysis
 ├── report/                     report text, figures and tables
 ├── results/                    results.csv (log of CV runs), plots and diagnostics
-├── submissions/                final_submission.csv (other submissions are not committed)
+├── submissions/                the final model and the last two submissions (others are not committed)
 └── pyproject.toml, uv.lock     pinned dependencies
 ```
 
@@ -215,10 +228,12 @@ options with `--help`.
 ## Results
 
 All our Kaggle submissions, best first. CV is the log loss of the submitted configuration (race CV /
-circuit CV); all files are in `submissions/`, but only the final one is committed.
+circuit CV); only the first three files are committed (in `submissions/`).
 
 | File | Model | Race CV | Circuit CV | Kaggle |
 |---|---|---|---|---|
+| `best_submission.csv` | two-stage blend: 0.5 logreg + 0.5 two-stage XGBoost, rain correction | 0.9437 | 0.9927 | 1.0686 |
+| `look_ahead_submission.csv` | look-ahead blend: 0.4 logreg + 0.4 XGBoost + 0.2 MLP | 0.9854 | 1.0335 | 1.0688 |
 | `final_submission.csv` (= `cand1_3way.csv`) | **3-way blend: 0.5 old logreg + 0.3 XGBoost (5 bags) + 0.2 MLP** | 1.0140 | 1.0521 | **1.0819** |
 | `blend_oldlogreg70_robustxgb30.csv` | 2-way blend: 0.7 old logreg + 0.3 XGBoost (`max_depth=3`) | 1.0096 | 1.0533 | 1.0829 |
 | `cand_testlaps.csv` | 3-way blend, also trained on labelled test laps | ≈ 1.003 | ≈ 1.047 | 1.0876 |

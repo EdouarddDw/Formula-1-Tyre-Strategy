@@ -8,6 +8,7 @@ both fold-mean log loss ± SD over the 5 folds, with the same folds and simulate
 evaluate.py; accuracy and macro F1 of the pooled race-CV out-of-fold argmax (as evaluate.py);
 Kaggle public score and gap = public - race CV.
 per_class: precision / recall / F1 / rows / distinct races per class of the 3-way blend.
+comparison_stats.txt: the race-by-race numbers quoted in the model comparison section.
 
 Read-only with respect to src/, results/ and evaluate.py: never appends to results/results.csv
 and never writes to results/oof/. Out-of-fold predictions are cached in report/.cache/
@@ -28,15 +29,18 @@ sys.path.insert(0, str(ROOT))
 import numpy as np
 import pandas as pd
 from catboost import CatBoostError
+from joblib import Parallel, delayed
 from sklearn.metrics import f1_score, precision_recall_fscore_support
 
 from scripts import make_report_figures as figs
 from scripts.blend_check import inputs_fingerprint
 from src.config import CLASSES, N_FOLDS, SEED, TARGET
-from src.data import load_train
+from src.data import load_test, load_train
 from src.features import build_features
+from src.late_blends import look_ahead_blend, two_stage_blend
 from src.metrics import accuracy, clip_and_normalise, log_loss
 from src.models import build
+from src.race_features import add_race_features
 from src.validation import DEFAULT_MODE, DEFAULT_N_CUTS, get_folds
 
 TABLE_DIR = ROOT / "report" / "tables"
@@ -49,26 +53,25 @@ OLD_LOGREG = {"C": 0.03, "calib_rows": "all", "design": "old", "feature_set": "b
 COMPONENTS = {
     "old_logreg": ("logreg", OLD_LOGREG),
     "default_logreg": ("logreg", {}),
-    "xgb_default": ("xgboost", {}),
     "xgb_d3": ("xgboost", {"max_depth": 3}),
     "bagged_xgb": ("xgboost", {"max_depth": 3, "n_bags": 5}),
     "base_mlp": ("mlp", {"feature_set": "base"}),
     "ensemble": ("ensemble", {}),
     "res_catboost": ("res_catboost", {}),
-    "transition": ("transition", {}),
+    "transition": ("transition", {"alpha": 5}),  # as submitted
     "random_forest": ("random_forest", {}),
     "prior": ("prior", {}),
 }
 BLENDS = {  # weighted arithmetic mean of probabilities, as scripts/blend.py
     "blend3": {"old_logreg": 0.5, "bagged_xgb": 0.3, "base_mlp": 0.2},
-    "blend2": {"old_logreg": 0.7, "xgb_default": 0.3},
-    "blend2_d3": {"old_logreg": 0.7, "xgb_d3": 0.3},  # what blend_oldlogreg70_robustxgb30.csv holds
+    "blend2": {"old_logreg": 0.7, "xgb_d3": 0.3},  # as submitted
 }
-EXPECTED_BLEND2 = {"race": 1.010, "circuit": 1.053}
-EXPECTED_TOL = 0.002
+LATE = {"two_stage": two_stage_blend, "look_ahead": look_ahead_blend}  # also need add_race_features()
 
-# Kaggle public scores (team submissions list, read 18 Dec 2026). File -> score.
+# Kaggle public scores (team submissions list, read 22 Dec 2026). File -> score.
 PUBLIC = {
+    "two_stage": ("best_submission.csv", 1.0686),
+    "look_ahead": ("look_ahead_submission.csv", 1.0688),
     "blend3": ("cand1_3way.csv", 1.0819),
     "blend2": ("blend_oldlogreg70_robustxgb30.csv", 1.0829),
     "old_logreg": ("logreg_2026-12-09.csv", 1.1017),
@@ -82,6 +85,8 @@ PUBLIC = {
 AT_SUBMISSION = {"res_catboost": (0.92893, 0.07466), "ensemble": (0.93742, 0.06429)}
 
 ROWS = [  # (key, label in the table)
+    ("two_stage", "Two-stage blend"),
+    ("look_ahead", "Look-ahead blend"),
     ("blend3", "3-way blend"),
     ("blend2", "2-way blend"),
     ("old_logreg", "Old LogReg"),
@@ -138,6 +143,47 @@ def fit_oof(key: str, folds, scheme: str, fp: str, refit: bool) -> dict:
     return res
 
 
+def fit_late(key: str, folds, scheme: str, fp: str, refit: bool) -> dict:
+    """Same as fit_oof for one of the LATE blends; folds must hold the add_race_features() columns."""
+    path = CACHE_DIR / f"table_{key}_{scheme}_{fp[:16]}.pkl"
+    if path.exists() and not refit:
+        print(f"[{scheme}] {key}: cached ({path.name})")
+        return pickle.loads(path.read_bytes())
+    ps = Parallel(n_jobs=N_FOLDS)(delayed(LATE[key])(tr, ev) for tr, ev in folds)
+    ys = [ev[TARGET].to_numpy(dtype=object) for _, ev in folds]
+    res = {"fold_ll": [log_loss(y, p) for y, p in zip(ys, ps)], "y": ys, "p": ps,
+           "keys": [ev[["race_id", "driver_code", "cut_id"]].reset_index(drop=True) for _, ev in folds]}
+    print(f"[{scheme}] {key} folds: " + " ".join(f"{v:.4f}" for v in res["fold_ll"]), flush=True)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(pickle.dumps(res))
+    return res
+
+
+def comparison_stats(oof: dict) -> str:
+    """Race-by-race comparison of the 3-way blend with its parts and with the two-stage blend."""
+    keys = [*BLENDS["blend3"], "blend3", "two_stage"]
+    for key in keys:
+        assert all(a.equals(b) for a, b in zip(oof["blend3"]["keys"], oof[key]["keys"])), f"{key}: rows differ"
+    y = pd.Index(CLASSES).get_indexer(np.concatenate(oof["blend3"]["y"]))
+    race = pd.concat(oof["blend3"]["keys"], ignore_index=True)["race_id"]
+    loss = pd.DataFrame({k: -np.log(np.vstack(oof[k]["p"])[np.arange(len(y)), y]) for k in keys})
+    by_race = loss.groupby(race).mean()
+    best = by_race[list(BLENDS["blend3"])].idxmin(axis=1).value_counts()
+
+    total, n = loss["blend3"].groupby(race).sum().to_numpy(), race.value_counts(sort=False).sort_index().to_numpy()
+    draw = np.random.default_rng(0).integers(0, len(n), (20000, 92))  # 92 = races in the test set
+    spread = (total[draw].sum(axis=1) / n[draw].sum(axis=1)).std()
+
+    gain = (loss["blend3"] - loss["two_stage"]).groupby(race).sum().sort_values(ascending=False)
+    return "\n".join([
+        f"{len(y)} out-of-fold rows, {len(n)} races, race CV",
+        f"best of the three parts of the 3-way blend, number of races: {best.to_dict()}",
+        f"3-way blend, SD of the log loss over random sets of 92 races: {spread:.3f}",
+        f"two-stage blend better than the 3-way blend in {(gain > 0).sum()} races",
+        f"share of that gain from the five best races: {100 * gain.iloc[:5].sum() / gain.sum():.0f}% {list(gain.index[:5])}",
+    ]) + "\n"
+
+
 def blend(oof: dict, weights: dict) -> dict:
     """Fold-wise weighted mean of the components' probabilities."""
     first = oof[next(iter(weights))]
@@ -184,7 +230,7 @@ def bold_if(s: str, best: bool) -> str:
 def comparison_latex(t: pd.DataFrame) -> str:
     """LaTeX source of the model comparison table."""
     def best(col, how):
-        r = t[col].round(3).dropna()
+        r = t[col].round(4 if col == "public" else 3).dropna()  # decimals shown in the table
         target = (r.abs().min() if how == "absmin" else r.min() if how == "min" else r.max())
         return (r.abs() if how == "absmin" else r) == target
 
@@ -231,7 +277,10 @@ def comparison_latex(t: pd.DataFrame) -> str:
     Bold: best value per column (lowest log loss, highest accuracy and F1, gap closest to 0).
     Rows sorted by public score, then by race CV.
     3-way blend: $0.5$ old LogReg $+ \, 0.3$ bagged XGBoost $+ \, 0.2$ base MLP.
-    2-way blend: $0.7$ old LogReg $+ \, 0.3$ XGBoost (default parameters).
+    2-way blend: $0.7$ old LogReg $+ \, 0.3$ XGBoost (depth 3, one seed).
+    Look-ahead blend: $0.4$ LogReg $+ \, 0.4$ XGBoost $+ \, 0.2$ MLP, with features from the
+    look-ahead window and the result status. Two-stage blend: $0.5$ LogReg $+ \, 0.5$ two-stage
+    XGBoost, same extra features, with a rain correction.
     $^{{\star}}$\,Selected model.
     $^{{a}}$\,Submitted on 10 December, before a small code change: race CV and gap use the race CV
     at submission time; accuracy and macro F1 come from the current code.
@@ -304,26 +353,19 @@ def main():
 
     fp = inputs_fingerprint()
     feats = build_features(load_train())
+    feats_late, _ = add_race_features(feats, build_features(load_test()))
     oof, stats = {}, {}
     for scheme in SCHEMES:
         folds = list(get_folds(feats, N_FOLDS, SEED, DEFAULT_MODE, DEFAULT_N_CUTS, scheme))
+        folds_late = list(get_folds(feats_late, N_FOLDS, SEED, DEFAULT_MODE, DEFAULT_N_CUTS, scheme))
         oof[scheme] = {key: fit_oof(key, folds, scheme, fp, args.refit) for key in COMPONENTS}
         for name, w in BLENDS.items():
             oof[scheme][name] = blend(oof[scheme], w)
+        for key in LATE:
+            oof[scheme][key] = fit_late(key, folds_late, scheme, fp, args.refit)
         stats[scheme] = {key: summarise(res) for key, res in oof[scheme].items()}
         stats[scheme]["uniform"] = uniform(oof[scheme]["prior"]["y"])
-        del folds
-
-    print("\n2-way blend check (0.7 old LogReg + 0.3 XGBoost):")
-    ok = True
-    for name in ("blend2", "blend2_d3"):
-        got = {s: stats[s][name]["mean"] for s in SCHEMES}
-        hit = all(abs(got[s] - EXPECTED_BLEND2[s]) <= EXPECTED_TOL for s in SCHEMES)
-        ok &= hit if name == "blend2" else True
-        print(f"  {name:10} {BLENDS[name]}: race {got['race']:.4f}, circuit {got['circuit']:.4f}  "
-              f"(expected {EXPECTED_BLEND2}, within {EXPECTED_TOL}: {hit})")
-    if not ok:
-        print("  WARNING: the 2-way blend with default XGBoost does not reproduce the expected CV")
+        del folds, folds_late
 
     rows = []
     for key, label in ROWS:
@@ -347,10 +389,14 @@ def main():
     (TABLE_DIR / "per_class.tex").write_text(per_class_latex(pc))
     pc.rename_axis("class").round(5).to_csv(TABLE_DIR / "per_class.csv")
 
+    text = comparison_stats(oof["race"])
+    (TABLE_DIR / "comparison_stats.txt").write_text(text)
+    print("\n" + text)
+
     with pd.option_context("display.width", 200):
         print("\n", t.drop(columns=["public_file"]).round(4).to_string())
         print("\nper class (3-way blend, race CV):\n", pc.round(3).to_string())
-    for f in ("model_comparison.tex", "model_comparison.csv", "per_class.tex", "per_class.csv"):
+    for f in ("model_comparison.tex", "model_comparison.csv", "per_class.tex", "per_class.csv", "comparison_stats.txt"):
         print(f"wrote {(TABLE_DIR / f).relative_to(ROOT)}")
 
 

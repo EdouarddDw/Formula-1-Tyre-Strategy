@@ -8,13 +8,15 @@
     \toprule
     Model & Race CV & Circuit CV & Accuracy & Macro F1 & Public & Gap \\
     \midrule
-    3-way blend$^{\star}$ & 1.014 $\pm$ 0.113 & 1.052 $\pm$ 0.153 & 0.610 & 0.471 & \textbf{1.0819} & \textbf{+0.068} \\
-    2-way blend & 1.014 $\pm$ 0.111 & 1.056 $\pm$ 0.160 & 0.609 & 0.471 & 1.0829 & +0.069 \\
+    Two-stage blend & 0.944 $\pm$ 0.112 & \textbf{0.993} $\pm$ 0.136 & 0.640 & 0.586 & \textbf{1.0686} & +0.125 \\
+    Look-ahead blend & 0.985 $\pm$ 0.125 & 1.033 $\pm$ 0.177 & 0.619 & 0.475 & 1.0688 & +0.083 \\
+    3-way blend$^{\star}$ & 1.014 $\pm$ 0.112 & 1.052 $\pm$ 0.153 & 0.610 & 0.471 & 1.0819 & \textbf{+0.068} \\
+    2-way blend & 1.010 $\pm$ 0.112 & 1.053 $\pm$ 0.159 & 0.611 & 0.473 & 1.0829 & +0.073 \\
     Old LogReg & 1.015 $\pm$ 0.095 & 1.065 $\pm$ 0.154 & 0.603 & 0.475 & 1.1017 & +0.087 \\
     4-model ensemble & 0.937 $\pm$ 0.064$^{a}$ & --$^{b}$ & 0.630 & 0.515 & 1.1282 & +0.191 \\
-    Default LogReg & 0.944 $\pm$ 0.063 & \textbf{0.998} $\pm$ 0.162 & 0.624 & 0.507 & 1.1548 & +0.211 \\
+    Default LogReg & 0.944 $\pm$ 0.063 & 0.998 $\pm$ 0.162 & 0.624 & 0.507 & 1.1548 & +0.211 \\
     Residual CatBoost & \textbf{0.929} $\pm$ 0.075$^{a}$ & --$^{b}$ & \textbf{0.643} & \textbf{0.612} & 1.1814 & +0.252 \\
-    Transition table & 1.289 $\pm$ 0.156 & 1.340 $\pm$ 0.256 & 0.497 & 0.340 & 1.3669 & +0.078 \\
+    Transition table & 1.266 $\pm$ 0.123 & 1.298 $\pm$ 0.168 & 0.497 & 0.340 & 1.3669 & +0.101 \\
     \midrule
     Base MLP & 1.038 $\pm$ 0.096 & 1.065 $\pm$ 0.138 & 0.596 & 0.452 & -- & -- \\
     Random forest & 1.043 $\pm$ 0.084 & 1.103 $\pm$ 0.208 & 0.568 & 0.416 & -- & -- \\
@@ -33,7 +35,10 @@
     Bold: best value per column (lowest log loss, highest accuracy and F1, gap closest to 0).
     Rows sorted by public score, then by race CV.
     3-way blend: $0.5$ old LogReg $+ \, 0.3$ bagged XGBoost $+ \, 0.2$ base MLP.
-    2-way blend: $0.7$ old LogReg $+ \, 0.3$ XGBoost (default parameters).
+    2-way blend: $0.7$ old LogReg $+ \, 0.3$ XGBoost (depth 3, one seed).
+    Look-ahead blend: $0.4$ LogReg $+ \, 0.4$ XGBoost $+ \, 0.2$ MLP, with features from the
+    look-ahead window and the result status. Two-stage blend: $0.5$ LogReg $+ \, 0.5$ two-stage
+    XGBoost, same extra features, with a rain correction.
     $^{\star}$\,Selected model.
     $^{a}$\,Submitted on 10 December, before a small code change: race CV and gap use the race CV
     at submission time; accuracy and macro F1 come from the current code.
