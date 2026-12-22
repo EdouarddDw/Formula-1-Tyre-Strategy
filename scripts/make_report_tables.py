@@ -89,9 +89,9 @@ ROWS = [  # (key, label in the table)
     ("look_ahead", "Look-ahead blend"),
     ("blend3", "3-way blend"),
     ("blend2", "2-way blend"),
-    ("old_logreg", "Old LogReg"),
+    ("old_logreg", "Simple LogReg"),
     ("ensemble", "4-model ensemble"),
-    ("default_logreg", "Default LogReg"),
+    ("default_logreg", "Extended LogReg"),
     ("res_catboost", "Residual CatBoost"),
     ("transition", "Transition table"),
     ("base_mlp", "Base MLP"),
@@ -276,8 +276,8 @@ def comparison_latex(t: pd.DataFrame) -> str:
     out-of-fold predictions. Public: Kaggle public leaderboard log loss. Gap = public $-$ race CV.
     Bold: best value per column (lowest log loss, highest accuracy and F1, gap closest to 0).
     Rows sorted by public score, then by race CV.
-    3-way blend: $0.5$ old LogReg $+ \, 0.3$ bagged XGBoost $+ \, 0.2$ base MLP.
-    2-way blend: $0.7$ old LogReg $+ \, 0.3$ XGBoost (depth 3, one seed).
+    3-way blend: $0.5$ Simple LogReg $+ \, 0.3$ bagged XGBoost $+ \, 0.2$ base MLP.
+    2-way blend: $0.7$ Simple LogReg $+ \, 0.3$ XGBoost (depth 3, one seed).
     Look-ahead blend: $0.4$ LogReg $+ \, 0.4$ XGBoost $+ \, 0.2$ MLP, with features from the
     look-ahead window and the result status. Two-stage blend: $0.5$ LogReg $+ \, 0.5$ two-stage
     XGBoost, same extra features, with a rain correction.
@@ -321,7 +321,7 @@ def per_class_latex(t: pd.DataFrame) -> str:
   \par\smallskip
   \begin{{minipage}}{{\linewidth}}
     \footnotesize
-    3-way blend ($0.5$ old LogReg $+ \, 0.3$ bagged XGBoost $+ \, 0.2$ base MLP), argmax of the
+    3-way blend ($0.5$ Simple LogReg $+ \, 0.3$ bagged XGBoost $+ \, 0.2$ base MLP), argmax of the
     pooled race-CV out-of-fold predictions (5 folds, 5 simulated cuts per race). Rows: scored
     car-cuts whose true next compound is the class; races: distinct races among them. Bold: best
     class per column.
