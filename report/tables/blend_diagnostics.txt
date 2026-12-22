@@ -1,0 +1,67 @@
+3-way blend {'old_logreg': 0.5, 'bagged_xgb': 0.3, 'base_mlp': 0.2}, race CV, 8519 out-of-fold rows, 95 races
+fold log loss: [1.0528, 1.1821, 0.8811, 0.9921, 0.9618]  mean 1.0140  SD 0.1125
+accuracy 0.6099
+
+confusion matrix, row-normalised
+pred           SOFT  MEDIUM   HARD  WET_OR_INTER   NONE
+true                                                   
+SOFT          0.254   0.170  0.375         0.005  0.196
+MEDIUM        0.054   0.563  0.185         0.016  0.181
+HARD          0.037   0.053  0.802         0.000  0.108
+WET_OR_INTER  0.012   0.605  0.306         0.044  0.032
+NONE          0.032   0.085  0.190         0.000  0.694
+
+loss by true class
+              mean_ll  rows  races  accuracy  share_of_loss  share_of_rows
+y                                                                         
+SOFT            1.552  1380     71     0.254         24.781         16.199
+MEDIUM          1.001  2025     90     0.563         23.451         23.770
+HARD            0.689  2954     84     0.802         23.548         34.675
+WET_OR_INTER    2.448   248      5     0.044          7.023          2.911
+NONE            0.958  1912     70     0.694         21.198         22.444
+
+loss by weather regime
+             mean_ll  rows  races  accuracy  share_of_loss  share_of_rows
+regime                                                                   
+dry            0.965  7725     89     0.626         86.260         90.680
+rain_coming    1.888    54      4     0.111          1.179          0.634
+raining        1.236   226      4     0.544          3.231          2.653
+drying         1.574   429      9     0.487          7.811          5.036
+wet_steady     1.545    85      2     0.294          1.519          0.998
+
+loss by stint
+          mean_ll  rows  races  accuracy  share_of_loss  share_of_rows
+stint                                                                 
+stint 1     0.704  2543     75     0.776         20.715         29.851
+stint 2+    1.147  5976     95     0.539         79.285         70.149
+
+reliability, one-vs-rest, 10 quantile bins (ECE = row-weighted mean |predicted - observed|)
+  SOFT          ECE 0.0316  max gap 0.092  top bin: predicted 0.434, observed 0.526
+  MEDIUM        ECE 0.0302  max gap 0.049  top bin: predicted 0.727, observed 0.762
+  HARD          ECE 0.0413  max gap 0.096  top bin: predicted 0.850, observed 0.946
+  WET_OR_INTER  ECE 0.0218  max gap 0.106  top bin: predicted 0.130, observed 0.236
+  NONE          ECE 0.0292  max gap 0.082  top bin: predicted 0.675, observed 0.721
+
+top-label reliability
+            confidence  accuracy  rows
+conf                                  
+(0.0, 0.4]       0.353     0.414  1685
+(0.4, 0.5]       0.449     0.507  1829
+(0.5, 0.6]       0.547     0.554  1628
+(0.6, 0.7]       0.648     0.661  1347
+(0.7, 0.8]       0.750     0.824  1150
+(0.8, 0.9]       0.843     0.931   706
+(0.9, 1.0]       0.923     0.994   174
+rows with p(true class) < 0.05: 1.19% of rows, 3.9% of loss
+rows with p(true class) < 0.1: 6.56% of rows, 17.6% of loss
+lowest p(true class) 0.0159, largest row loss 4.142
+
+race-level mean log loss quantiles: {0.1: 0.694, 0.25: 0.764, 0.5: 0.96, 0.75: 1.113, 0.9: 1.413}
+5 worst races (ll, rows, share of non-dry rows)
+            ll  rows  regime
+race_id                     
+2021_16  2.896   100    1.00
+2023_03  2.512    80    0.00
+2024_12  2.171    95    1.00
+2024_08  1.985    80    0.00
+2025_13  1.983   100    0.04
